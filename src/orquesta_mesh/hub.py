@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import secrets
 import sqlite3
 import threading
@@ -31,6 +32,17 @@ MAX_BODY = 4_000_000
 # timeout is lost (the worker crashed or was killed): it fails instead of
 # leaving its requester waiting forever.
 LOST_GRACE_S = 120
+# The web console signs in with a single-use code (``orquesta-mesh ui``) and
+# gets a session that lives only in the hub's memory.
+UI_CODE_TTL_S = 60
+UI_SESSION_TTL_S = 12 * 3600
+# An agent whose worker pulled the inbox this recently is shown as online.
+ONLINE_S = 45
+UI_DIR = Path(__file__).parent / "ui"
+UI_TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
+            ".css": "text/css; charset=utf-8", ".png": "image/png", ".svg": "image/svg+xml"}
+UI_CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+          "font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 
 
 class BadRequest(ValueError):
@@ -58,6 +70,16 @@ def _check_bundle(b: Any) -> None:
         raise BadRequest("bundle.base must be a string")
 
 
+ORG_ID_RE = re.compile(r"^[a-z][a-z0-9-]{0,47}$")
+COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+ORG_COLORS = ("#22c55e", "#3b82f6", "#a78bfa", "#f59e0b", "#ec4899", "#14b8a6", "#ef4444", "#eab308")
+
+
+def _slug(name: str) -> str:
+    s = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+    return (s if s[:1].isalpha() else f"org-{s}")[:48].rstrip("-") or "org"
+
+
 def _hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
@@ -80,6 +102,9 @@ class Store:
                   created_at REAL, updated_at REAL, result TEXT, error TEXT, progress TEXT DEFAULT '[]');
                 CREATE INDEX IF NOT EXISTS requests_to ON requests (to_agent, status, created_at);
                 CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL, actor TEXT, action TEXT, detail TEXT);
+                CREATE TABLE IF NOT EXISTS orgs (id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
+                  color TEXT NOT NULL, created_at REAL, updated_at REAL);
+                CREATE TABLE IF NOT EXISTS org_members (agent TEXT PRIMARY KEY, org TEXT NOT NULL REFERENCES orgs(id));
                 """
             )
             self.db.commit()
@@ -163,6 +188,57 @@ class Hub:
         self.store = store
         self.tokens_file = tokens_file
         self.cond = threading.Condition(store.lock)
+        self.seen: dict[str, float] = {}      # agent -> last inbox pull
+        self.waiting: dict[str, int] = {}     # agent -> inbox pulls in progress
+        self.ui_codes: dict[str, float] = {}  # sha256(code) -> expiry
+        self.ui_sessions: dict[str, float] = {}  # sha256(token) -> expiry
+
+    # -- web console sign-in ----------------------------------------------
+    def ui_code(self, who: str) -> tuple[int, dict]:
+        if who != "owner":
+            return 403, {"error": "owner_only"}
+        code = secrets.token_urlsafe(24)
+        now = time.time()
+        with self.store.lock:
+            self.ui_codes = {h: t for h, t in self.ui_codes.items() if t > now}
+            self.ui_codes[_hash(code)] = now + UI_CODE_TTL_S
+            self.store.audit(who, "ui.code")
+            self.store.db.commit()
+        return 200, {"code": code, "expires_in": UI_CODE_TTL_S}
+
+    def ui_exchange(self, code: Any) -> tuple[int, dict]:
+        if not isinstance(code, str) or not code:
+            return 400, {"error": "code_required"}
+        with self.store.lock:
+            exp = self.ui_codes.pop(_hash(code), 0)  # single use, whatever happens next
+            if exp < time.time():
+                return 401, {"error": "bad_or_expired_code"}
+            token = f"omesh_ui_{secrets.token_urlsafe(32)}"
+            self.ui_sessions[_hash(token)] = time.time() + UI_SESSION_TTL_S
+            self.store.audit("owner", "ui.signin")
+            self.store.db.commit()
+        return 200, {"token": token, "expires_in": UI_SESSION_TTL_S}
+
+    def ui_signout(self, token: str) -> tuple[int, dict]:
+        self.ui_sessions.pop(_hash(token), None)
+        return 200, {"ok": True}
+
+    def who(self, token: str | None) -> str | None:
+        if not token:
+            return None
+        if token.startswith("omesh_ui_"):
+            exp = self.ui_sessions.get(_hash(token), 0)
+            return "owner" if exp > time.time() else None
+        return self.store.subject(token)
+
+    def presence(self) -> tuple[int, dict]:
+        now = time.time()
+        agents = {}
+        for a in self.store.live_mesh().agents:
+            last = self.seen.get(a.name)
+            online = self.waiting.get(a.name, 0) > 0 or (last is not None and now - last < ONLINE_S)
+            agents[a.name] = {"online": online, "last_seen": last}
+        return 200, {"agents": agents, "now": now}
 
     # Every method returns (status, body).
     def export(self) -> tuple[int, dict]:
@@ -262,6 +338,93 @@ class Hub:
             self.store.db.commit()
             self.cond.notify_all()
 
+    # -- organizations ----------------------------------------------------
+    # An organization groups agents (a company, a team, a client). It is shown
+    # and filtered on, never consulted by policy: who may ask whom stays in
+    # mesh.jsonc, changed only by plan + apply.
+    def orgs(self) -> tuple[int, dict]:
+        live = {a.name for a in self.store.live_mesh().agents}
+        members: dict[str, list[str]] = {}
+        for r in self.store.db.execute("SELECT agent, org FROM org_members ORDER BY agent"):
+            if r["agent"] in live:
+                members.setdefault(r["org"], []).append(r["agent"])
+        rows = self.store.db.execute("SELECT * FROM orgs ORDER BY name COLLATE NOCASE").fetchall()
+        return 200, {"orgs": [{**dict(r), "agents": members.get(r["id"], [])} for r in rows]}
+
+    def _org_fields(self, body: dict, partial: bool) -> dict:
+        out: dict[str, Any] = {}
+        if "name" in body or not partial:
+            name = body.get("name")
+            if not isinstance(name, str) or not name.strip() or len(name.strip()) > 60:
+                raise BadRequest("name: 1 to 60 characters")
+            out["name"] = name.strip()
+        if "description" in body:
+            d = body["description"]
+            if not isinstance(d, str) or len(d) > 280:
+                raise BadRequest("description: up to 280 characters")
+            out["description"] = d.strip()
+        if "color" in body:
+            if not isinstance(body["color"], str) or not COLOR_RE.match(body["color"]):
+                raise BadRequest("color: #rrggbb")
+            out["color"] = body["color"].lower()
+        if "agents" in body:
+            agents = body["agents"]
+            if not isinstance(agents, list) or not all(isinstance(a, str) for a in agents):
+                raise BadRequest("agents: a list of agent names")
+            live = {a.name for a in self.store.live_mesh().agents}
+            unknown = sorted(set(agents) - live)
+            if unknown:
+                raise BadRequest(f"not in the live mesh: {', '.join(unknown)}")
+            out["agents"] = sorted(set(agents))
+        return out
+
+    def _set_members(self, org: str, agents: list[str]) -> None:
+        self.store.db.execute("DELETE FROM org_members WHERE org=?", (org,))
+        for a in agents:  # an agent belongs to one organization: moving it here takes it from the other
+            self.store.db.execute("INSERT OR REPLACE INTO org_members VALUES (?, ?)", (a, org))
+
+    def org_create(self, who: str, body: dict) -> tuple[int, dict]:
+        f = self._org_fields(body, partial=False)
+        oid = body.get("id") or _slug(f["name"])
+        if not isinstance(oid, str) or not ORG_ID_RE.match(oid):
+            raise BadRequest("id: lowercase letters, digits and dashes")
+        with self.store.lock:
+            if self.store.db.execute("SELECT 1 FROM orgs WHERE id=?", (oid,)).fetchone():
+                return 409, {"error": "org_exists", "id": oid}
+            n = self.store.db.execute("SELECT COUNT(*) FROM orgs").fetchone()[0]
+            now = time.time()
+            self.store.db.execute("INSERT INTO orgs VALUES (?, ?, ?, ?, ?, ?)",
+                                  (oid, f["name"], f.get("description", ""), f.get("color", ORG_COLORS[n % len(ORG_COLORS)]), now, now))
+            self._set_members(oid, f.get("agents", []))
+            self.store.audit(who, "org.created", id=oid, name=f["name"], agents=f.get("agents", []))
+            self.store.db.commit()
+        return 201, {"id": oid}
+
+    def org_update(self, who: str, oid: str, body: dict) -> tuple[int, dict]:
+        f = self._org_fields(body, partial=True)
+        with self.store.lock:
+            if not self.store.db.execute("SELECT 1 FROM orgs WHERE id=?", (oid,)).fetchone():
+                return 404, {"error": "not_found"}
+            cols = {k: v for k, v in f.items() if k in ("name", "description", "color")}
+            if cols:
+                cols["updated_at"] = time.time()
+                self.store.db.execute(f"UPDATE orgs SET {', '.join(f'{k}=?' for k in cols)} WHERE id=?", (*cols.values(), oid))
+            if "agents" in f:
+                self._set_members(oid, f["agents"])
+            self.store.audit(who, "org.updated", id=oid, fields=sorted(f))
+            self.store.db.commit()
+        return 200, {"id": oid}
+
+    def org_delete(self, who: str, oid: str) -> tuple[int, dict]:
+        with self.store.lock:
+            if not self.store.db.execute("SELECT 1 FROM orgs WHERE id=?", (oid,)).fetchone():
+                return 404, {"error": "not_found"}
+            self.store.db.execute("DELETE FROM org_members WHERE org=?", (oid,))
+            self.store.db.execute("DELETE FROM orgs WHERE id=?", (oid,))
+            self.store.audit(who, "org.deleted", id=oid)
+            self.store.db.commit()
+        return 200, {"id": oid, "deleted": True}
+
     def directory(self, agent: str) -> tuple[int, dict]:
         return 200, {"agent": agent, "peers": policy.directory(self.store.live_mesh(), agent)}
 
@@ -355,19 +518,28 @@ class Hub:
             if agent not in {a.name for a in self.store.live_mesh().agents}:
                 return 403, {"error": "not_in_mesh"}
             self._sweep_lost()
-            while True:
-                row = self.store.db.execute(
-                    "SELECT * FROM requests WHERE to_agent=? AND status='queued' ORDER BY created_at LIMIT 1",
-                    (agent,)).fetchone()
-                if row:
-                    self.store.update(row["id"], status="running")
-                    self.store.audit(agent, "request.claimed", id=row["id"])
-                    self.store.db.commit()
-                    return 200, {**_row(row), "status": "running"}
-                left = deadline - time.time()
-                if left <= 0:
-                    return 204, {}
-                self.cond.wait(timeout=left)
+            self.seen[agent] = time.time()
+            self.waiting[agent] = self.waiting.get(agent, 0) + 1
+            try:
+                return self._claim_wait(agent, deadline)
+            finally:
+                self.waiting[agent] -= 1
+                self.seen[agent] = time.time()
+
+    def _claim_wait(self, agent: str, deadline: float) -> tuple[int, dict]:
+        while True:
+            row = self.store.db.execute(
+                "SELECT * FROM requests WHERE to_agent=? AND status='queued' ORDER BY created_at LIMIT 1",
+                (agent,)).fetchone()
+            if row:
+                self.store.update(row["id"], status="running")
+                self.store.audit(agent, "request.claimed", id=row["id"])
+                self.store.db.commit()
+                return 200, {**_row(row), "status": "running"}
+            left = deadline - time.time()
+            if left <= 0:
+                return 204, {}
+            self.cond.wait(timeout=left)
 
     def progress(self, agent: str, rid: str, note: str) -> tuple[int, dict]:
         with self.store.lock:
@@ -419,9 +591,29 @@ def make_handler(hub: Hub):
             if data:
                 self.wfile.write(data)
 
-        def _who(self) -> str | None:
+        def _token(self) -> str | None:
             auth = self.headers.get("Authorization", "")
-            return hub.store.subject(auth[7:].strip() if auth.lower().startswith("bearer ") else None)
+            return auth[7:].strip() if auth.lower().startswith("bearer ") else None
+
+        def _who(self) -> str | None:
+            return hub.who(self._token())
+
+        def _static(self, parts: list[str]) -> None:
+            name = parts[1] if len(parts) == 2 else "index.html"
+            f = UI_DIR / name
+            # Only plain file names that exist in the ui folder: no paths, no dot files.
+            if len(parts) > 2 or "/" in name or name.startswith(".") or f.suffix not in UI_TYPES or not f.is_file():
+                return self._send(404, {"error": "not_found"})
+            data = f.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", UI_TYPES[f.suffix])
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Content-Security-Policy", UI_CSP)
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            self.wfile.write(data)
 
         def _body(self) -> dict:
             n = int(self.headers.get("Content-Length") or 0)
@@ -442,6 +634,19 @@ def make_handler(hub: Hub):
             qs = {k: v[-1] for k, v in parse_qs(url.query).items()}
             if parts == ["health"]:
                 return self._send(200, {"status": "ok", "version": __version__})
+            if method == "GET" and not parts:
+                self.send_response(302)
+                self.send_header("Location", "/ui/")
+                self.send_header("Content-Length", "0")
+                return self.end_headers()
+            if method == "GET" and parts[:1] == ["ui"]:
+                return self._static(parts)
+            if method == "POST" and parts == ["ui", "session"]:
+                try:
+                    body = self._body()
+                except (ValueError, json.JSONDecodeError):
+                    return self._send(400, {"error": "bad_json"})
+                return self._send(*hub.ui_exchange(body.get("code") if isinstance(body, dict) else None))
             who = self._who()
             if not who:
                 return self._send(401, {"error": "unauthorized"})
@@ -464,6 +669,22 @@ def make_handler(hub: Hub):
 
         def dispatch(self, m, p, who, qs, body):
             owner = who == "owner"
+            if m == "POST" and p == ["ui", "code"]:
+                return hub.ui_code(who)
+            if m == "POST" and p == ["ui", "signout"]:
+                return hub.ui_signout(self._token() or "")
+            if p[:1] == ["orgs"] and not owner:
+                return 403, {"error": "owner_only"}
+            if m == "GET" and p == ["orgs"]:
+                return hub.orgs()
+            if m == "POST" and p == ["orgs"]:
+                return hub.org_create(who, body)
+            if m == "POST" and len(p) == 2 and p[0] == "orgs":
+                return hub.org_update(who, p[1], body)
+            if m == "POST" and len(p) == 3 and p[0] == "orgs" and p[2] == "delete":
+                return hub.org_delete(who, p[1])
+            if m == "GET" and p == ["presence"]:
+                return hub.presence() if owner else (403, {"error": "owner_only"})
             if m == "GET" and p == ["mesh"]:
                 return hub.export()
             if m == "POST" and p == ["mesh", "plan"]:

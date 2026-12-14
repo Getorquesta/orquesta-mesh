@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/assets/logo.svg" alt="orquesta-mesh" width="420">
+<img src="docs/assets/banner.png" alt="orquesta-mesh" width="100%">
 
 ### Mesh as code for coding agents
 
@@ -9,9 +9,11 @@ who may ask whom, written in a file, with the state and the git diff travelling 
 
 [Docs](docs/README.md) · [Spec](docs/spec/protocol.md) · [Examples](examples/) · [Security](docs/concepts/security.md)
 
-![license](https://img.shields.io/badge/license-MIT-e8a33d) ![python](https://img.shields.io/badge/python-3.10%2B-e8a33d) ![deps](https://img.shields.io/badge/deps-click%20%2B%20rich-e8a33d) ![status](https://img.shields.io/badge/status-alpha-8a8a8a)
+![license](https://img.shields.io/badge/license-MIT-10b981) ![python](https://img.shields.io/badge/python-3.10%2B-10b981) ![deps](https://img.shields.io/badge/deps-click%20%2B%20rich-10b981) ![status](https://img.shields.io/badge/status-alpha-52525b)
 
 </div>
+
+<p align="center"><img src="docs/assets/console.gif" alt="The orquesta-mesh console: the mesh, requests, a request with its diff, and the audit log" width="100%"></p>
 
 ---
 
@@ -22,6 +24,7 @@ who may ask whom, written in a file, with the state and the git diff travelling 
 - [Key features](#key-features)
 - [Understanding the mesh](#understanding-the-mesh)
 - [Across machines: the hub](#across-machines-the-hub)
+- [The console](#the-console)
 - [Python API](#python-api)
 - [How it compares](#how-it-compares)
 - [FAQ](#faq)
@@ -168,6 +171,7 @@ orquesta-mesh kickoff --from builder --to architect --share-diff \
 | 🌿 **Worktree isolation** | Every request runs in its own `git worktree`. Consultas leave nothing behind; encargos keep their work on a `mesh/<id>` branch. |
 | ✋ **Human approval** | Encargos wait for the owner (or the target, per edge). Approvers see which files the incoming diff touches. |
 | 🔌 **Any engine** | `claude`, `codex`, `gemini`, `kiro`, or `command` for your own crew, graph or script. |
+| 🖥 **Console** | `orquesta-mesh ui` opens a web console on the hub: the live graph, requests with their diffs, approvals, organizations and the audit log. |
 | 🧾 **Audit log** | Every plan, apply, request, denial, approval, claim and result is recorded by the hub. |
 | 🪶 **Small** | Python standard library plus `click` and `rich`. The hub is `http.server` + SQLite. |
 
@@ -201,6 +205,25 @@ orquesta-mesh audit
 
 The wire protocol is plain JSON over HTTP and documented in
 [docs/spec/protocol.md](docs/spec/protocol.md), so a worker can be written in any language.
+
+## The console
+
+```bash
+orquesta-mesh ui            # signs you in as owner and opens http://127.0.0.1:8790/ui/
+```
+
+The hub serves a small web console (no build step, no CDN, strict CSP):
+
+- **Mesh**: agents grouped by organization, who is online, every edge with its kind and limits,
+  and live requests travelling along the links.
+- **Requests**: filter by status, open one to see the request, progress notes, the answer, the
+  files and decisions that came back and the coloured diff. Approve, deny or cancel from there.
+- **Organizations**: group agents into teams with a name and a colour. Grouping is for people;
+  it grants nothing. Who may ask whom is still decided only by `mesh.jsonc`.
+- **Audit**: every sign-in, plan, apply, request and decision.
+
+`ui` asks the hub for a one-time code (60 s) with the owner token and opens the browser with it;
+the page trades it for a 12-hour console session. The owner token never reaches the browser.
 
 ## Python API
 

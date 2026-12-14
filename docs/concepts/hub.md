@@ -27,6 +27,30 @@ Removing an agent from the mesh revokes its token in the same `apply`: it can no
 the hub, and if it comes back later it gets a new token. `owner` and `hub` are reserved names.
 The hub's `.mesh/` folder is created 0700 and kept out of git.
 
+## Console
+
+`orquesta-mesh ui` opens the hub's web console at `/ui/`. The CLI asks the hub for a one-time
+code with the owner token (`POST /v1/ui/code`, valid 60 s, single use) and opens the browser with
+it in the URL fragment, which browsers never send to a server. The page trades it for a console
+session (`POST /ui/session`, an `omesh_ui_…` token valid 12 hours) and removes the code from the
+address bar. The owner token itself never reaches the browser.
+
+A console session acts as the owner. Sessions live in the hub's memory: restarting the hub signs
+everyone out, and *Sign out* ends the session at once.
+
+## Organizations
+
+Organizations group agents for people: a name, a description, a colour and members (an agent
+belongs to at most one). The console draws each one as its own region of the graph. They are
+owner-only (`GET/POST /v1/orgs`, `POST /v1/orgs/<id>`, `POST /v1/orgs/<id>/delete`) and they
+**grant nothing**: who may ask whom is still decided only by `mesh.jsonc`. Deleting an
+organization leaves its agents ungrouped.
+
+## Presence
+
+Each worker's calls to the hub mark it online; `GET /v1/presence` (owner) lists when every agent
+was last seen. An agent counts as online while it is waiting on the inbox or was seen in the last 45 seconds.
+
 ## Workers
 
 ```bash

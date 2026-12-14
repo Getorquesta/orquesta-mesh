@@ -8,6 +8,7 @@
 | `orquesta-mesh directory --as <agent>` | What that agent may send, per target. |
 | `orquesta-mesh kickoff --from A --to B [--encargo] [--share-diff] [--apply] "…"` | Run one request on this machine, no hub. Asks for approval when the edge needs it (`--yes` to approve). |
 | `orquesta-mesh hub [--host] [--port]` | Run the hub. |
+| `orquesta-mesh ui [--no-browser]` | Open the web console on the hub, signed in as owner (one-time code, 12-hour session). |
 | `orquesta-mesh plan` / `apply [--yes]` | Diff `mesh.jsonc` against the hub's live mesh / make it live. |
 | `orquesta-mesh serve <agent> [--once]` | Work as an agent: take requests from the hub, run them, report. |
 | `orquesta-mesh ask <to> --as <agent> [--encargo] [--share-diff] [--apply] [--no-wait] "…"` | Send a request through the hub and wait. |

@@ -24,7 +24,7 @@ from ..engines import EngineError
 from ..local import MeshDenied
 from ..model import MeshConfigError, load_project
 
-ACCENT = "#e8a33d"
+ACCENT = "#22c55e"
 console = Console()
 TEMPLATES = Path(__file__).parent / "templates"
 
@@ -470,6 +470,29 @@ def result(request_id, as_agent, do_apply, path, token) -> None:
 
 
 # --------------------------------------------------------------------------- owner tools
+@cli.command()
+@click.option("--path", default=".")
+@click.option("--token", default=None, help="Owner token (default: MESH_TOKEN or .mesh/tokens.json).")
+@click.option("--no-browser", is_flag=True, help="Print the sign-in link instead of opening it.")
+def ui(path, token, no_browser) -> None:
+    """Open the web console, signed in as the owner.
+
+    The link carries a one-time code that works once, for 60 seconds; the
+    console trades it for a 12-hour session the hub keeps only in memory.
+    """
+    import webbrowser
+
+    try:
+        _, out = _owner(path, token).call("POST", "/v1/ui/code", {})
+    except HubError as e:
+        fail(str(e))
+    url = f"{hub_url().rstrip('/')}/ui/#code={out['code']}"
+    if no_browser or not webbrowser.open(url):
+        panel(f"Open this within 60 s (it works once):\n[bold]{url}[/]", "🖥  Console")
+    else:
+        panel(f"Opened the console at [bold]{hub_url().rstrip('/')}/ui/[/]", "🖥  Console")
+
+
 @cli.command("rotate-token")
 @click.argument("subject")
 @click.option("--path", default=".", help="The hub's folder (holds .mesh/hub.db).")

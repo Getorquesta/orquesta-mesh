@@ -19,6 +19,11 @@ anything you don't fully trust.
 - **Secrets stay home.** Bundles never include `.env*`, keys, `.npmrc`/`.netrc`; tokens are
   stored hashed; prompts go on stdin, not argv.
 - **Audit.** Every decision is logged by the hub.
+- **Console sign-in without the owner token.** The browser gets a one-time code (60 s, in the
+  URL fragment) and trades it for a 12-hour session kept only in the hub's memory. The console is
+  served with a strict Content Security Policy (`default-src 'none'`, only same-origin script and style, nothing inline,
+  `frame-ancestors 'none'`). A console session has owner rights: treat the browser it runs in
+  accordingly, and sign out on shared machines.
 
 ## What is *not* a sandbox
 
