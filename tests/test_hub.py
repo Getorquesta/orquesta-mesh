@@ -1,0 +1,144 @@
+import json
+import threading
+
+import pytest
+
+from orquesta_mesh import context
+from orquesta_mesh.client import Client, HubError, apply_result, work_once
+from orquesta_mesh.context import State
+from orquesta_mesh.hub import serve
+from orquesta_mesh.model import Agent, Edge, Mesh
+
+
+@pytest.fixture
+def hub(tmp_path):
+    httpd, h = serve(tmp_path, "127.0.0.1", 0)
+    t = threading.Thread(target=httpd.serve_forever, daemon=True)
+    t.start()
+    url = f"http://127.0.0.1:{httpd.server_address[1]}"
+    tokens = lambda: json.loads((tmp_path / ".mesh" / "tokens.json").read_text())
+    yield url, tokens, h
+    httpd.shutdown()
+
+
+def the_mesh(fake_agent, approval="owner"):
+    return Mesh(agents=[Agent("architect"), Agent("builder", engine="command", command=fake_agent)],
+                edges=[Edge("architect", "builder", "encargo", approval=approval),
+                       Edge("builder", "architect", "consulta")])
+
+
+def test_empty_hub_denies_everything(hub):
+    url, tokens, _ = hub
+    owner = Client(url, tokens()["owner"])
+    with pytest.raises(HubError) as e:
+        owner.ask("x", "hi")
+    assert e.value.status == 403  # owner is not an agent
+
+
+def test_plan_apply_is_guarded(hub, fake_agent):
+    url, tokens, _ = hub
+    owner = Client(url, tokens()["owner"])
+    _, p = owner.call("POST", "/v1/mesh/plan", {"mesh": the_mesh(fake_agent, approval="none").to_dict()})
+    assert p["risky"] == ["+ edge architect->builder:encargo"]
+    with pytest.raises(HubError) as e:
+        owner.call("POST", "/v1/mesh/apply", {"plan_id": p["plan_id"]})
+    assert e.value.status == 412
+    # a plan made against an older live mesh is refused
+    _, p2 = owner.call("POST", "/v1/mesh/plan", {"mesh": the_mesh(fake_agent).to_dict()})
+    owner.call("POST", "/v1/mesh/apply", {"plan_id": p2["plan_id"]})
+    with pytest.raises(HubError) as e:
+        owner.call("POST", "/v1/mesh/apply", {"plan_id": p["plan_id"], "confirm": True})
+    assert e.value.status == 409
+    # agents cannot change the mesh
+    with pytest.raises(HubError) as e:
+        Client(url, tokens()["builder"]).call("POST", "/v1/mesh/plan", {"mesh": {}})
+    assert e.value.status == 403
+
+
+def test_encargo_with_diff_end_to_end(hub, fake_agent, repo):
+    url, tokens, h = hub
+    owner = Client(url, tokens()["owner"])
+    _, p = owner.call("POST", "/v1/mesh/plan", {"mesh": the_mesh(fake_agent).to_dict()})
+    _, out = owner.call("POST", "/v1/mesh/apply", {"plan_id": p["plan_id"]})
+    assert out["new_agent_tokens"] == ["architect", "builder"]
+    t = tokens()
+    architect, builder = Client(url, t["architect"]), Client(url, t["builder"])
+
+    # no edge builder->architect encargo
+    with pytest.raises(HubError) as e:
+        builder.ask("architect", "rewrite it", "encargo")
+    assert e.value.body["error"] == "no_edge"
+
+    (repo / "helpers.py").write_text("def double(x):\n    return 2 * x\n")
+    bundle = context.capture(repo, state=State(summary="helpers first"), origin="architect")
+    r = architect.ask("builder", "add mul()", "encargo", bundle=bundle)
+    assert r["status"] == "pending_approval"
+
+    # nothing to claim until approved; the requester cannot approve itself
+    assert builder.claim(wait=0) is None
+    with pytest.raises(HubError) as e:
+        architect.call("POST", f"/v1/requests/{r['id']}/approve", {})
+    assert e.value.status == 403
+    owner.call("POST", f"/v1/requests/{r['id']}/approve", {})
+
+    builder_agent = Agent("builder", engine="command", command=fake_agent)
+    assert work_once(builder, builder_agent, repo, wait=1) == r["id"]
+
+    done = architect.wait(r["id"], timeout=5, poll=0.1)
+    assert done["status"] == "completed"
+    assert done["progress"]  # worktree + engine notes
+    assert context.diff_files(done["result"]["bundle"]["diff"]) == ["calc.py"]
+    apply_result(repo, done["result"])
+    assert "def mul" in (repo / "calc.py").read_text()
+
+    # a third party cannot read it; the audit has the whole story
+    actions = [a["action"] for a in owner.call("GET", "/v1/audit")[1]["audit"]]
+    for a in ("mesh.apply", "request.denied", "request.created", "request.approved", "request.claimed", "request.completed"):
+        assert a in actions
+
+
+def test_rate_limit_and_consulta_runs_without_approval(hub, fake_agent, repo):
+    url, tokens, _ = hub
+    owner = Client(url, tokens()["owner"])
+    m = the_mesh(fake_agent)
+    m.edges[1].per_hour = 1
+    _, p = owner.call("POST", "/v1/mesh/plan", {"mesh": m.to_dict()})
+    owner.call("POST", "/v1/mesh/apply", {"plan_id": p["plan_id"]})
+    t = tokens()
+    builder, architect = Client(url, t["builder"]), Client(url, t["architect"])
+    r = builder.ask("architect", "what is in calc.py?")
+    assert r["status"] == "queued"
+    with pytest.raises(HubError) as e:
+        builder.ask("architect", "again?")
+    assert e.value.status == 429
+    arch = Agent("architect", engine="command", command=fake_agent)
+    work_once(architect, arch, repo, wait=1)
+    assert builder.get(r["id"])["result"]["output"] == "calc.py has: add"
+    with pytest.raises(HubError):
+        Client(url, "omesh_bogus").get(r["id"])
+
+
+def test_unauthenticated_health_only(hub):
+    url, _, _ = hub
+    import urllib.request
+    assert json.loads(urllib.request.urlopen(url + "/health").read())["status"] == "ok"
+    with pytest.raises(HubError) as e:
+        Client(url, "").call("GET", "/v1/mesh")
+    assert e.value.status == 401
+
+
+def test_rotate_token_cli(tmp_path):
+    import json
+    from click.testing import CliRunner
+    from orquesta_mesh.cli.main import cli
+    from orquesta_mesh.hub import open_hub
+
+    hub, _ = open_hub(tmp_path)
+    old = json.loads((tmp_path / ".mesh" / "tokens.json").read_text())["owner"]
+    r = CliRunner().invoke(cli, ["rotate-token", "owner", "--path", str(tmp_path)])
+    assert r.exit_code == 0, r.output
+    new = json.loads((tmp_path / ".mesh" / "tokens.json").read_text())["owner"]
+    assert new != old
+    assert hub.store.subject(old) is None and hub.store.subject(new) == "owner"
+    r = CliRunner().invoke(cli, ["rotate-token", "ghost", "--path", str(tmp_path)])
+    assert r.exit_code != 0

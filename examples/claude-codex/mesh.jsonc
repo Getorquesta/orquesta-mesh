@@ -1,0 +1,8 @@
+{
+  "name": "slug",
+  "enforce": "on",
+  "edges": [
+    { "from": "architect", "to": "builder", "kind": "encargo", "approval": "owner" },
+    { "from": "builder", "to": "architect", "kind": "consulta", "per_hour": 20 },
+  ],
+}

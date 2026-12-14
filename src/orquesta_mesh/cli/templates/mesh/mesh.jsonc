@@ -1,0 +1,17 @@
+// {{name}}: who may ask whom.
+// Deny by default: an agent can only send what an edge below grants.
+//   consulta = a question, answered read-only in a throwaway worktree
+//   encargo  = a work order, done on its own branch, returned as a git diff
+{
+  "name": "{{name}}",
+  "enforce": "on", // on | shadow (log what would be denied) | off
+
+  "edges": [
+    // The architect hands implementation to the builder. Code execution on
+    // another agent: the owner approves each one.
+    { "from": "architect", "to": "builder", "kind": "encargo", "approval": "owner" },
+
+    // The builder may ask the architect questions at any time, up to 20 an hour.
+    { "from": "builder", "to": "architect", "kind": "consulta", "per_hour": 20 },
+  ],
+}

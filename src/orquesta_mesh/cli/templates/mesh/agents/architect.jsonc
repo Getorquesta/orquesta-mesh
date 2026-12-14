@@ -1,0 +1,6 @@
+{
+  "engine": "claude",           // claude | codex | gemini | kiro | command
+  "workdir": "..",              // the repository this agent works in (relative to this mesh)
+  "description": "Owns the design: interfaces, naming, the shape of the change.",
+  "offers": ["design review", "api design"],
+}

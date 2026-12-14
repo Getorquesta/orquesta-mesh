@@ -1,0 +1,7 @@
+{
+  "engine": "codex",
+  "workdir": "..",
+  "description": "Implements and tests what the architect specifies.",
+  "offers": ["implementation", "tests"],
+  // "model": "…",   // omit to use your Codex default
+}

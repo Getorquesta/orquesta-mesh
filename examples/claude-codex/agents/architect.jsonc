@@ -1,0 +1,6 @@
+{
+  "engine": "claude",
+  "workdir": "..",
+  "description": "Owns the design: the spec, the interfaces, the review.",
+  "offers": ["design review", "api design"],
+}

@@ -1,0 +1,421 @@
+"""The hub: a small HTTP server that holds the live mesh, routes requests
+between agents on different machines, asks the owner to approve, and keeps an
+audit log. Standard library only (http.server + sqlite3).
+
+The live mesh starts empty (nobody may ask anybody) and only changes through
+``plan`` + ``apply``. Every request goes through :func:`policy.authorize`.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import secrets
+import sqlite3
+import threading
+import time
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, urlparse
+
+from . import __version__, policy
+from .local import new_request_id
+from .model import Mesh, agent_from_dict, edge_from_dict, MeshConfigError
+from .plan import diff as plan_diff
+
+OPEN = ("queued", "pending_approval", "running")
+MAX_BODY = 4_000_000
+
+
+def _hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+class Store:
+    def __init__(self, path: str | Path):
+        self.path = str(path)
+        self.lock = threading.RLock()
+        self.db = sqlite3.connect(self.path, check_same_thread=False)
+        self.db.row_factory = sqlite3.Row
+        with self.lock:
+            self.db.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS tokens (hash TEXT PRIMARY KEY, subject TEXT NOT NULL, created_at REAL NOT NULL);
+                CREATE TABLE IF NOT EXISTS plans (id TEXT PRIMARY KEY, base TEXT, target TEXT, body TEXT, created_at REAL);
+                CREATE TABLE IF NOT EXISTS requests (
+                  id TEXT PRIMARY KEY, frm TEXT, to_agent TEXT, kind TEXT, capability TEXT, content TEXT,
+                  bundle TEXT, status TEXT, reason TEXT, approval TEXT, edge TEXT,
+                  created_at REAL, updated_at REAL, result TEXT, error TEXT, progress TEXT DEFAULT '[]');
+                CREATE INDEX IF NOT EXISTS requests_to ON requests (to_agent, status, created_at);
+                CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL, actor TEXT, action TEXT, detail TEXT);
+                """
+            )
+            self.db.commit()
+
+    # -- mesh -------------------------------------------------------------
+    def live(self) -> dict[str, Any]:
+        row = self.db.execute("SELECT value FROM meta WHERE key='mesh'").fetchone()
+        return json.loads(row["value"]) if row else {"name": "mesh", "enforce": "on", "agents": [], "edges": []}
+
+    def live_mesh(self) -> Mesh:
+        d = self.live()
+        return Mesh(agents=[agent_from_dict(a) for a in d.get("agents", [])],
+                    edges=[edge_from_dict(e) for e in d.get("edges", [])],
+                    name=d.get("name", "mesh"), enforce=d.get("enforce", "on"))
+
+    def set_live(self, d: dict[str, Any]) -> None:
+        self.db.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('mesh', ?)", (json.dumps(d),))
+
+    # -- tokens -----------------------------------------------------------
+    def issue(self, subject: str) -> str:
+        token = f"omesh_{subject}_{secrets.token_urlsafe(24)}"
+        with self.lock:
+            self.db.execute("DELETE FROM tokens WHERE subject=?", (subject,))
+            self.db.execute("INSERT INTO tokens VALUES (?, ?, ?)", (_hash(token), subject, time.time()))
+            self.db.commit()
+        return token
+
+    def subject(self, token: str | None) -> str | None:
+        if not token:
+            return None
+        row = self.db.execute("SELECT subject FROM tokens WHERE hash=?", (_hash(token),)).fetchone()
+        return row["subject"] if row else None
+
+    def has_subject(self, subject: str) -> bool:
+        return self.db.execute("SELECT 1 FROM tokens WHERE subject=?", (subject,)).fetchone() is not None
+
+    # -- audit ------------------------------------------------------------
+    def audit(self, actor: str, action: str, **detail: Any) -> None:
+        self.db.execute("INSERT INTO audit (at, actor, action, detail) VALUES (?, ?, ?, ?)",
+                        (time.time(), actor, action, json.dumps(detail)))
+
+    def audit_log(self, limit: int = 100) -> list[dict]:
+        rows = self.db.execute("SELECT * FROM audit ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+        return [{"at": r["at"], "actor": r["actor"], "action": r["action"], "detail": json.loads(r["detail"])}
+                for r in rows]
+
+    # -- requests ---------------------------------------------------------
+    def recent_on_edge(self, frm: str, to: str, kind: str) -> list[float]:
+        rows = self.db.execute(
+            "SELECT created_at FROM requests WHERE frm=? AND to_agent=? AND kind=? AND created_at > ? AND status != 'denied'",
+            (frm, to, kind, time.time() - 3600)).fetchall()
+        return [r["created_at"] for r in rows]
+
+    def request(self, rid: str) -> dict | None:
+        r = self.db.execute("SELECT * FROM requests WHERE id=?", (rid,)).fetchone()
+        return _row(r) if r else None
+
+    def update(self, rid: str, **fields: Any) -> None:
+        fields["updated_at"] = time.time()
+        cols = ", ".join(f"{k}=?" for k in fields)
+        self.db.execute(f"UPDATE requests SET {cols} WHERE id=?", (*fields.values(), rid))
+
+
+def _row(r: sqlite3.Row) -> dict:
+    d = dict(r)
+    for k in ("bundle", "result", "progress"):
+        if d.get(k):
+            d[k] = json.loads(d[k])
+    d["from"] = d.pop("frm")
+    d["to"] = d.pop("to_agent")
+    return d
+
+
+class Hub:
+    """Everything the HTTP layer calls; kept separate so tests drive it directly."""
+
+    def __init__(self, store: Store, tokens_file: Path | None = None):
+        self.store = store
+        self.tokens_file = tokens_file
+        self.cond = threading.Condition(store.lock)
+
+    # Every method returns (status, body).
+    def export(self) -> tuple[int, dict]:
+        live = self.store.live_mesh()
+        return 200, {**live.to_dict(), "digest": live.digest()}
+
+    def plan(self, actor: str, wanted: dict) -> tuple[int, dict]:
+        try:
+            target = Mesh(agents=[agent_from_dict(a) for a in wanted.get("agents", [])],
+                          edges=[edge_from_dict(e) for e in wanted.get("edges", [])],
+                          name=wanted.get("name", "mesh"), enforce=wanted.get("enforce", "on"))
+        except (MeshConfigError, TypeError) as e:
+            return 400, {"error": "invalid_mesh", "message": str(e)}
+        live = self.store.live_mesh()
+        p = plan_diff(live.to_dict(), target.to_dict(), live.digest(), target.digest())
+        with self.store.lock:
+            self.store.db.execute("INSERT OR REPLACE INTO plans VALUES (?, ?, ?, ?, ?)",
+                                  (p.id, p.base, p.target, json.dumps(target.to_dict()), time.time()))
+            self.store.audit(actor, "mesh.plan", plan_id=p.id, changes=len(p.changes))
+            self.store.db.commit()
+        return 200, {"plan_id": p.id, "base": p.base, "target": p.target, "empty": p.empty,
+                     "changes": [c.line() for c in p.changes], "risky": [c.line() for c in p.risky]}
+
+    def apply(self, actor: str, plan_id: str, confirm_risky: bool) -> tuple[int, dict]:
+        with self.store.lock:
+            row = self.store.db.execute("SELECT * FROM plans WHERE id=?", (plan_id,)).fetchone()
+            if not row:
+                return 404, {"error": "unknown_plan"}
+            live = self.store.live_mesh()
+            if live.digest() != row["base"]:
+                return 409, {"error": "stale_plan", "message": "the live mesh changed since this plan; plan again"}
+            target = json.loads(row["body"])
+            p = plan_diff(live.to_dict(), target, row["base"], row["target"])
+            if p.risky and not confirm_risky:
+                return 412, {"error": "confirm_required", "risky": [c.line() for c in p.risky]}
+            self.store.set_live(target)
+            issued = {}
+            for a in target.get("agents", []):
+                if not self.store.has_subject(a["name"]):
+                    issued[a["name"]] = self.store.issue(a["name"])
+            self.store.audit(actor, "mesh.apply", plan_id=plan_id, changes=[c.line() for c in p.changes])
+            self.store.db.commit()
+        if issued:
+            self._save_tokens(issued)
+        return 200, {"applied": plan_id, "digest": row["target"], "new_agent_tokens": sorted(issued)}
+
+    def _save_tokens(self, issued: dict[str, str]) -> None:
+        if not self.tokens_file:
+            return
+        data = json.loads(self.tokens_file.read_text()) if self.tokens_file.exists() else {}
+        data.update(issued)
+        self.tokens_file.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(self.tokens_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump(data, f, indent=2)
+
+    def directory(self, agent: str) -> tuple[int, dict]:
+        return 200, {"agent": agent, "peers": policy.directory(self.store.live_mesh(), agent)}
+
+    def create(self, frm: str, body: dict) -> tuple[int, dict]:
+        to, kind = body.get("to"), body.get("kind", "consulta")
+        content = (body.get("content") or "").strip()
+        if not to or not content:
+            return 400, {"error": "to_and_content_required"}
+        bundle = body.get("bundle") or None
+        with self.store.lock:
+            mesh = self.store.live_mesh()
+            d = policy.authorize(mesh, frm, to, kind, body.get("capability"),
+                                 self.store.recent_on_edge(frm, to, kind), time.time())
+            if d.allowed and bundle and bundle.get("diff") and d.edge and not d.edge.share_diff:
+                d = policy.Decision(False, "share_diff_disabled", d.edge, status=403)
+            rid = new_request_id()
+            status = "denied" if not d.allowed else ("pending_approval" if d.needs_approval else "queued")
+            now = time.time()
+            self.store.db.execute(
+                "INSERT INTO requests (id, frm, to_agent, kind, capability, content, bundle, status, reason, approval, edge, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (rid, frm, to, kind, body.get("capability"), content, json.dumps(bundle) if bundle else None,
+                 status, d.reason, d.approval, d.edge.key if d.edge else None, now, now))
+            action = "request.denied" if not d.allowed else ("request.would_deny" if d.reason == "would_deny" else "request.created")
+            self.store.audit(frm, action, id=rid, to=to, kind=kind, reason=d.reason,
+                             diff_bytes=len((bundle or {}).get("diff", "")))
+            self.store.db.commit()
+            self.cond.notify_all()
+        if not d.allowed:
+            return d.status, {"error": d.reason, "id": rid}
+        return 202, {"id": rid, "status": status, "approval": d.approval}
+
+    def get(self, who: str, rid: str) -> tuple[int, dict]:
+        r = self.store.request(rid)
+        if not r:
+            return 404, {"error": "not_found"}
+        if who not in ("owner", r["from"], r["to"]):
+            return 404, {"error": "not_found"}
+        return 200, r
+
+    def list(self, who: str, status: str | None) -> tuple[int, dict]:
+        q, args = "SELECT * FROM requests", []
+        clauses = []
+        if who != "owner":
+            clauses.append("(frm=? OR to_agent=?)")
+            args += [who, who]
+        if status:
+            clauses.append("status=?")
+            args.append(status)
+        if clauses:
+            q += " WHERE " + " AND ".join(clauses)
+        rows = self.store.db.execute(q + " ORDER BY created_at DESC LIMIT 100", args).fetchall()
+        return 200, {"requests": [{k: v for k, v in _row(r).items() if k not in ("bundle", "result")} for r in rows]}
+
+    def decide(self, who: str, rid: str, approve: bool, note: str = "") -> tuple[int, dict]:
+        with self.store.lock:
+            r = self.store.request(rid)
+            if not r:
+                return 404, {"error": "not_found"}
+            allowed = who == "owner" or (r["approval"] == "target" and who == r["to"])
+            if not allowed:
+                return 403, {"error": "not_an_approver"}
+            if r["status"] != "pending_approval":
+                return 409, {"error": "not_pending", "status": r["status"]}
+            self.store.update(rid, status="queued" if approve else "denied", reason="approved" if approve else "rejected")
+            self.store.audit(who, "request.approved" if approve else "request.rejected", id=rid, note=note)
+            self.store.db.commit()
+            self.cond.notify_all()
+        return 200, {"id": rid, "status": "queued" if approve else "denied"}
+
+    def cancel(self, who: str, rid: str) -> tuple[int, dict]:
+        with self.store.lock:
+            r = self.store.request(rid)
+            if not r or who not in ("owner", r["from"]):
+                return 404, {"error": "not_found"}
+            if r["status"] not in OPEN:
+                return 409, {"error": "not_open", "status": r["status"]}
+            self.store.update(rid, status="cancelled")
+            self.store.audit(who, "request.cancelled", id=rid)
+            self.store.db.commit()
+        return 200, {"id": rid, "status": "cancelled"}
+
+    def claim(self, agent: str, wait: float) -> tuple[int, dict]:
+        deadline = time.time() + max(0.0, min(wait, 30.0))
+        with self.cond:
+            while True:
+                row = self.store.db.execute(
+                    "SELECT * FROM requests WHERE to_agent=? AND status='queued' ORDER BY created_at LIMIT 1",
+                    (agent,)).fetchone()
+                if row:
+                    self.store.update(row["id"], status="running")
+                    self.store.audit(agent, "request.claimed", id=row["id"])
+                    self.store.db.commit()
+                    return 200, {**_row(row), "status": "running"}
+                left = deadline - time.time()
+                if left <= 0:
+                    return 204, {}
+                self.cond.wait(timeout=left)
+
+    def progress(self, agent: str, rid: str, note: str) -> tuple[int, dict]:
+        with self.store.lock:
+            r = self.store.request(rid)
+            if not r or r["to"] != agent:
+                return 404, {"error": "not_found"}
+            items = (r.get("progress") or []) + [{"at": time.time(), "note": note[:500]}]
+            self.store.update(rid, progress=json.dumps(items[-50:]))
+            self.store.db.commit()
+        return 200, {"ok": True}
+
+    def finish(self, agent: str, rid: str, body: dict) -> tuple[int, dict]:
+        with self.store.lock:
+            r = self.store.request(rid)
+            if not r or r["to"] != agent:
+                return 404, {"error": "not_found"}
+            if r["status"] != "running":
+                return 409, {"error": "not_running", "status": r["status"]}
+            ok = not body.get("error")
+            self.store.update(rid, status="completed" if ok else "failed",
+                              result=json.dumps(body.get("result")) if ok else None,
+                              error=None if ok else str(body["error"])[:2000])
+            res = body.get("result") or {}
+            self.store.audit(agent, "request.completed" if ok else "request.failed", id=rid,
+                             diff_bytes=len(((res.get("bundle") or {}).get("diff")) or ""))
+            self.store.db.commit()
+            self.cond.notify_all()
+        return 200, {"id": rid, "status": "completed" if ok else "failed"}
+
+
+def make_handler(hub: Hub):
+    class Handler(BaseHTTPRequestHandler):
+        server_version = f"orquesta-mesh/{__version__}"
+
+        def log_message(self, fmt, *args):  # quiet; the audit log is the record
+            if os.environ.get("MESH_HUB_VERBOSE"):
+                super().log_message(fmt, *args)
+
+        def _send(self, status: int, body: dict | None) -> None:
+            data = b"" if status == 204 else json.dumps(body or {}).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            if data:
+                self.wfile.write(data)
+
+        def _who(self) -> str | None:
+            auth = self.headers.get("Authorization", "")
+            return hub.store.subject(auth[7:].strip() if auth.lower().startswith("bearer ") else None)
+
+        def _body(self) -> dict:
+            n = int(self.headers.get("Content-Length") or 0)
+            if n > MAX_BODY:
+                raise ValueError("body_too_large")
+            raw = self.rfile.read(n) if n else b"{}"
+            return json.loads(raw or b"{}")
+
+        def do_GET(self):
+            self._route("GET")
+
+        def do_POST(self):
+            self._route("POST")
+
+        def _route(self, method: str) -> None:
+            url = urlparse(self.path)
+            parts = [p for p in url.path.split("/") if p]
+            qs = {k: v[-1] for k, v in parse_qs(url.query).items()}
+            if parts == ["health"]:
+                return self._send(200, {"status": "ok", "version": __version__})
+            who = self._who()
+            if not who:
+                return self._send(401, {"error": "unauthorized"})
+            try:
+                body = self._body() if method == "POST" else {}
+            except (ValueError, json.JSONDecodeError) as e:
+                return self._send(400, {"error": str(e) or "bad_json"})
+            with hub.store.lock:  # one sqlite connection; claim() releases it while it waits
+                status, out = self.dispatch(method, parts[1:] if parts[:1] == ["v1"] else [None], who, qs, body)
+            self._send(status, out)
+
+        def dispatch(self, m, p, who, qs, body):
+            owner = who == "owner"
+            if m == "GET" and p == ["mesh"]:
+                return hub.export()
+            if m == "POST" and p == ["mesh", "plan"]:
+                return hub.plan(who, body.get("mesh") or {}) if owner else (403, {"error": "owner_only"})
+            if m == "POST" and p == ["mesh", "apply"]:
+                return hub.apply(who, body.get("plan_id", ""), bool(body.get("confirm"))) if owner else (403, {"error": "owner_only"})
+            if m == "GET" and p == ["directory"]:
+                return hub.directory(qs.get("agent", who))
+            if m == "GET" and p == ["audit"]:
+                return (200, {"audit": hub.store.audit_log(int(qs.get("limit", 100)))}) if owner else (403, {"error": "owner_only"})
+            if m == "POST" and p == ["requests"]:
+                return (403, {"error": "agents_only"}) if owner else hub.create(who, body)
+            if m == "GET" and p == ["requests"]:
+                return hub.list(who, qs.get("status"))
+            if m == "GET" and p == ["inbox"]:
+                return hub.claim(who, float(qs.get("wait", 0)))
+            if len(p) == 2 and p[0] == "requests" and m == "GET":
+                return hub.get(who, p[1])
+            if len(p) == 3 and p[0] == "requests" and m == "POST":
+                rid, act = p[1], p[2]
+                if act in ("approve", "deny"):
+                    return hub.decide(who, rid, act == "approve", body.get("note", ""))
+                if act == "cancel":
+                    return hub.cancel(who, rid)
+                if act == "progress":
+                    return hub.progress(who, rid, str(body.get("note", "")))
+                if act == "result":
+                    return hub.finish(who, rid, body)
+            return 404, {"error": "no_route"}
+
+    return Handler
+
+
+def open_hub(root: Path) -> tuple[Hub, str | None]:
+    """Open (or create) the hub state in ``root/.mesh``. Returns the owner token on first start."""
+    state = root / ".mesh"
+    state.mkdir(parents=True, exist_ok=True)
+    store = Store(state / "hub.db")
+    hub = Hub(store, tokens_file=state / "tokens.json")
+    owner = None
+    if not store.has_subject("owner"):
+        owner = store.issue("owner")
+        hub._save_tokens({"owner": owner})
+    return hub, owner
+
+
+def serve(root: Path, host: str = "127.0.0.1", port: int = 8790) -> tuple[ThreadingHTTPServer, Hub]:
+    hub, _ = open_hub(root)
+    httpd = ThreadingHTTPServer((host, port), make_handler(hub))
+    httpd.daemon_threads = True
+    return httpd, hub

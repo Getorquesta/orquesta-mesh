@@ -1,0 +1,40 @@
+# Security
+
+An agent mesh lets programs ask other programs to run code. orquesta-mesh is built to make that
+explicit and bounded, not to make it safe in every setup. Read this before you give an edge to
+anything you don't fully trust.
+
+## What is enforced
+
+- **Deny by default.** No edge, no request; the hub's live mesh starts empty.
+- **Identity.** Every hub call carries a bearer token bound to one agent (or the owner). The
+  sender of a request is taken from the token, never from the body.
+- **Encargos need approval** by default, from the owner or the target, never the requester.
+- **Mesh changes are owner-only**, go through `plan`/`apply`, and risky ones need confirmation.
+- **Scoped reads.** An agent can read only requests it sent or received.
+- **Secrets stay home.** Bundles never include `.env*`, keys, `.npmrc`/`.netrc`; tokens are
+  stored hashed; prompts go on stdin, not argv.
+- **Audit.** Every decision is logged by the hub.
+
+## What is *not* a sandbox
+
+- The **worktree** keeps a request away from your checkout and your branch. It does not stop a
+  CLI with edit or shell permissions from reading or writing elsewhere on the machine.
+- The **read-only modes** of consultas are the CLIs' own (`plan`, `read-only`). They are as strong
+  as each CLI makes them.
+- **Prompt injection** travels: content, state and diffs are written by another agent. Treat a
+  request like a pull request from a colleague: an encargo edge with `approval: "none"` is
+  roughly "this agent may run code here".
+
+For untrusted peers, run the worker in a container or VM with only the repository mounted, and
+keep encargo edges on approval.
+
+## Operational advice
+
+- Keep the hub on localhost or a private network; use TLS for anything else.
+- One token per agent and machine; rotate with `orquesta-mesh rotate-token <agent>` in the hub's folder (the old token stops working at once).
+- Start new meshes with `enforce: "shadow"`, read the audit, then switch to `on`.
+
+## Reporting a vulnerability
+
+Please email security@getorquesta.com rather than opening a public issue.

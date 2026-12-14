@@ -1,0 +1,82 @@
+from orquesta_mesh import context
+from orquesta_mesh.context import Bundle, State
+from orquesta_mesh.model import Agent
+from orquesta_mesh.runtime import Request, execute
+
+from conftest import sh
+
+
+def test_capture_includes_untracked_and_skips_secrets(repo):
+    (repo / "calc.py").write_text("def add(a, b):\n    return b + a\n")
+    (repo / "new.py").write_text("X = 1\n")
+    (repo / ".env").write_text("SECRET=1\n")
+    b = context.capture(repo, state=State(summary="swap"), origin="a")
+    assert sorted(context.diff_files(b.diff)) == ["calc.py", "new.py"]
+    assert "SECRET" not in b.diff
+    assert b.base == sh(repo, "git", "rev-parse", "HEAD").strip()
+    # the real index is untouched
+    assert sh(repo, "git", "diff", "--cached", "--name-only") == ""
+
+
+def test_bundle_roundtrip():
+    b = Bundle(state=State("s", ["d"], ["f"], ["q"]), base="abc", diff="x", origin="o")
+    assert Bundle.from_dict(b.to_dict()) == b
+
+
+def test_encargo_runs_in_worktree_and_returns_only_new_work(repo, fake_agent):
+    # requester has an uncommitted change: a new helper file
+    (repo / "helpers.py").write_text("def double(x):\n    return 2 * x\n")
+    incoming = context.capture(repo, state=State(summary="adding helpers", decisions=["keep add()"]), origin="a")
+    req = Request(id="t1", frm="a", to="b", kind="encargo", content="add mul()", bundle=incoming)
+    res = execute(Agent("b", engine="command", command=fake_agent), repo, req)
+
+    # result diff = only what b did, measured after the incoming diff
+    assert context.diff_files(res.bundle.diff) == ["calc.py"]
+    assert "+def mul(a, b):" in res.bundle.diff
+    assert "helpers.py" not in res.bundle.diff
+    assert res.output == "added mul()"
+    # b's own checkout and the requester's tree are untouched; work kept on a branch
+    assert "mul" not in (repo / "calc.py").read_text()
+    assert res.branch == "mesh/t1"
+    log = sh(repo, "git", "log", "--format=%s", "mesh/t1")
+    assert "mesh: t1 by b" in log and "mesh: context from a" in log
+    assert not (repo / ".mesh" / "worktrees" / "t1").exists()
+
+    # the requester applies it on top of its own uncommitted work
+    context.apply(repo, res.bundle.diff)
+    assert "def mul" in (repo / "calc.py").read_text()
+    assert (repo / "helpers.py").exists()
+
+
+def test_prompt_carries_state(repo, fake_agent, tmp_path):
+    from orquesta_mesh.runtime import build_prompt
+
+    b = Bundle(state=State(summary="mid-refactor", decisions=["no new deps"]), base="abc", diff="diff --git a/x b/x\n")
+    p = build_prompt(Request("r", "a", "b", "encargo", "do it", bundle=b), Agent("b"), incoming_applied=True)
+    assert "mid-refactor" in p and "no new deps" in p and "Already applied" in p
+
+
+def test_consulta_leaves_nothing_behind(repo, fake_agent):
+    req = Request(id="q1", frm="a", to="b", kind="consulta", content="what is in calc.py?")
+    res = execute(Agent("b", engine="command", command=fake_agent), repo, req)
+    assert res.output == "calc.py has: add"
+    assert res.bundle.diff == ""
+    assert "mesh/q1" not in sh(repo, "git", "branch", "--list")
+
+
+def test_junk_is_not_shipped(repo):
+    (repo / "__pycache__").mkdir()
+    (repo / "__pycache__" / "x.cpython-312.pyc").write_bytes(b"\0\1")
+    (repo / "node_modules" / "pkg").mkdir(parents=True)
+    (repo / "node_modules" / "pkg" / "index.js").write_text("x")
+    (repo / "real.py").write_text("y = 2\n")
+    assert context.diff_files(context.capture(repo).diff) == ["real.py"]
+
+
+def test_apply_does_not_stage(repo):
+    (repo / "calc.py").write_text("def add(a, b):\n    return b + a\n")
+    d = context.capture(repo).diff
+    sh(repo, "git", "checkout", "--", "calc.py")
+    context.apply(repo, d)
+    assert "b + a" in (repo / "calc.py").read_text()
+    assert sh(repo, "git", "diff", "--cached", "--name-only") == ""

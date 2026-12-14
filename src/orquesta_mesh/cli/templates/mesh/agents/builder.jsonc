@@ -1,0 +1,6 @@
+{
+  "engine": "codex",
+  "workdir": "..",
+  "description": "Implements and tests what the architect specifies.",
+  "offers": ["implementation", "tests"],
+}
