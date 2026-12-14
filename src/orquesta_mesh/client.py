@@ -82,7 +82,7 @@ class Client:
     def progress(self, rid: str, note: str) -> None:
         try:
             self.call("POST", f"/v1/requests/{rid}/progress", {"note": note})
-        except HubError:
+        except (HubError, OSError):  # progress is best effort
             pass
 
     def finish(self, rid: str, result: dict | None = None, error: str | None = None) -> dict:
@@ -113,9 +113,21 @@ def work_once(client: Client, agent: Agent, workdir: Path, wait: float = 20,
     try:
         res = runtime.execute(agent, workdir, req, progress=note)
     except Exception as e:  # report every failure; the requester is waiting on it
-        client.finish(rid, error=str(e))
+        _report(client, rid, log, error=str(e))
         log(f"{rid} failed: {e}")
         return rid
-    client.finish(rid, result=res.to_dict())
-    log(f"{rid} done: {res.bundle.stat()}")
+    if _report(client, rid, log, result=res.to_dict()):
+        log(f"{rid} done: {res.bundle.stat()}")
     return rid
+
+
+def _report(client: Client, rid: str, log: Callable[[str], None], **kw: Any) -> bool:
+    """Send the result. A request cancelled (or revoked) meanwhile is not the worker's problem."""
+    try:
+        client.finish(rid, **kw)
+        return True
+    except HubError as e:
+        if e.status in (401, 403):
+            raise
+        log(f"{rid} result not taken ({e}); it was cancelled or closed meanwhile")
+        return False

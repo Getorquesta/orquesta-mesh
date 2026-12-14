@@ -23,6 +23,10 @@ agent. They are written to `.mesh/tokens.json` (0600) and stored only as SHA-256
 database. Hand each agent its own token through `MESH_TOKEN`; the CLI falls back to
 `.mesh/tokens.json` when it runs in the hub's folder.
 
+Removing an agent from the mesh revokes its token in the same `apply`: it can no longer call
+the hub, and if it comes back later it gets a new token. `owner` and `hub` are reserved names.
+The hub's `.mesh/` folder is created 0700 and kept out of git.
+
 ## Workers
 
 ```bash
@@ -33,6 +37,10 @@ A worker long-polls `GET /v1/inbox`, runs each request with the agent's engine i
 worktree, posts progress notes, and posts the result (or the error). Several workers for the
 same agent take turns; a request is claimed by exactly one.
 
+A worker that crashes mid-request does not leave its requester waiting forever: once a running
+request has been silent for the agent's `timeout_s` plus two minutes, it fails as `worker_lost`.
+If the requester cancels while the agent works, the worker drops the result and keeps serving.
+
 ## Request lifecycle
 
 ```
@@ -42,6 +50,9 @@ create ─────┼─ pending_approval ──approve──┐
             └──────────────────────────► queued ──claim──► running ──► completed | failed
                        cancel (requester or owner) from any open state ──► cancelled
 ```
+
+Every `apply` re-checks the requests still waiting (`queued`, `pending_approval`) against the new
+mesh. Those it no longer allows become `denied` with reason `revoked:<why>` before anyone runs them.
 
 ## Exposing it
 

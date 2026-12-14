@@ -153,8 +153,114 @@ def test_cli_output_is_not_parsed_as_markup():
     main.console = rec
     try:
         main._show_result("check `slug[max_len] == \"-\"` and [red]this[/]", "", None, 3)
-        main.fail.__globals__  # noqa: B018
     finally:
         main.console = old
     text = rec.export_text()
     assert "slug[max_len]" in text and "[red]this[/]" in text
+
+
+def _apply(owner, mesh, confirm=True):
+    _, p = owner.call("POST", "/v1/mesh/plan", {"mesh": mesh.to_dict()})
+    return owner.call("POST", "/v1/mesh/apply", {"plan_id": p["plan_id"], "confirm": confirm})[1]
+
+
+def test_removing_an_agent_revokes_it(hub, fake_agent):
+    url, tokens, _ = hub
+    owner = Client(url, tokens()["owner"])
+    _apply(owner, the_mesh(fake_agent, approval="none"))
+    old = tokens()["builder"]
+    architect = Client(url, tokens()["architect"])
+    queued = architect.ask("builder", "build it", "encargo")["id"]
+
+    out = _apply(owner, Mesh(agents=[Agent("architect")], edges=[]))
+    assert out["removed_agent_tokens"] == ["builder"] and out["revoked_requests"] == [queued]
+    assert "builder" not in tokens()
+    with pytest.raises(HubError) as e:
+        Client(url, old).claim(wait=0)
+    assert e.value.status == 401
+    assert owner.get(queued)["status"] == "denied"
+
+    # coming back means a new token, never the old one
+    _apply(owner, the_mesh(fake_agent, approval="none"))
+    assert tokens()["builder"] != old
+
+
+def test_removing_an_edge_stops_waiting_requests(hub, fake_agent):
+    url, tokens, _ = hub
+    owner = Client(url, tokens()["owner"])
+    _apply(owner, the_mesh(fake_agent))
+    pending = Client(url, tokens()["architect"]).ask("builder", "build it", "encargo")["id"]
+    m = the_mesh(fake_agent)
+    m.edges = [e for e in m.edges if e.kind != "encargo"]
+    _apply(owner, m)
+    r = owner.get(pending)
+    assert r["status"] == "denied" and r["reason"].startswith("revoked")
+    with pytest.raises(HubError) as e:  # cannot be approved into running any more
+        owner.call("POST", f"/v1/requests/{pending}/approve", {})
+    assert e.value.status == 409
+
+
+def test_owner_is_a_reserved_agent_name():
+    from orquesta_mesh.model import MeshConfigError
+    with pytest.raises(MeshConfigError):
+        Agent("owner")
+
+
+def test_malformed_bodies_are_rejected_cleanly(hub, fake_agent):
+    url, tokens, _ = hub
+    owner = Client(url, tokens()["owner"])
+    _apply(owner, the_mesh(fake_agent, approval="none"))
+    architect, builder = Client(url, tokens()["architect"]), Client(url, tokens()["builder"])
+    for bad in ({"to": "builder", "content": "x", "kind": "encargo", "bundle": {"state": "nope"}},
+                {"to": ["builder"], "content": "x"}):
+        with pytest.raises(HubError) as e:
+            architect.call("POST", "/v1/requests", bad)
+        assert e.value.status == 400
+    with pytest.raises(HubError) as e:
+        architect.call("POST", "/v1/requests", ["not", "an", "object"])
+    assert e.value.status == 400
+    with pytest.raises(HubError) as e:
+        builder.call("GET", "/v1/inbox?wait=soon")
+    assert e.value.status == 400
+
+    rid = architect.ask("builder", "build it", "encargo")["id"]
+    assert builder.claim(wait=0)["id"] == rid
+    with pytest.raises(HubError) as e:
+        builder.call("POST", f"/v1/requests/{rid}/result", {"result": "done"})
+    assert e.value.status == 400
+    assert owner.get(rid)["status"] == "running"  # nothing half-written
+    builder.finish(rid, result={"output": "ok"})
+    assert owner.get(rid)["status"] == "completed"
+
+
+def test_lost_worker_fails_the_request(hub, fake_agent):
+    url, tokens, h = hub
+    owner = Client(url, tokens()["owner"])
+    _apply(owner, the_mesh(fake_agent, approval="none"))
+    rid = Client(url, tokens()["architect"]).ask("builder", "build it", "encargo")["id"]
+    Client(url, tokens()["builder"]).claim(wait=0)
+    with h.store.lock:  # the worker died an hour ago
+        h.store.db.execute("UPDATE requests SET updated_at = updated_at - 7200 WHERE id=?", (rid,))
+        h.store.db.commit()
+    r = owner.get(rid)
+    assert r["status"] == "failed" and r["error"].startswith("worker_lost")
+
+
+def test_cancel_while_running_does_not_kill_the_worker(hub, fake_agent, repo):
+    url, tokens, _ = hub
+    owner = Client(url, tokens()["owner"])
+    _apply(owner, the_mesh(fake_agent, approval="none"))
+    architect, builder = Client(url, tokens()["architect"]), Client(url, tokens()["builder"])
+    rid = architect.ask("builder", "build it", "encargo")["id"]
+
+    class CancelOnClaim(Client):
+        def claim(self, wait=0):
+            job = super().claim(wait)
+            architect.call("POST", f"/v1/requests/{rid}/cancel", {})
+            return job
+
+    logs = []
+    agent = Agent("builder", engine="command", command=fake_agent)
+    assert work_once(CancelOnClaim(url, tokens()["builder"]), agent, repo, wait=0, log=logs.append) == rid
+    assert any("not taken" in m for m in logs)
+    assert owner.get(rid)["status"] == "cancelled"

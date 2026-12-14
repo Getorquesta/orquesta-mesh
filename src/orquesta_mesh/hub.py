@@ -27,6 +27,35 @@ from .plan import diff as plan_diff
 
 OPEN = ("queued", "pending_approval", "running")
 MAX_BODY = 4_000_000
+# A running request whose worker has been silent this long past the agent's own
+# timeout is lost (the worker crashed or was killed): it fails instead of
+# leaving its requester waiting forever.
+LOST_GRACE_S = 120
+
+
+class BadRequest(ValueError):
+    pass
+
+
+def _check_bundle(b: Any) -> None:
+    if b is None:
+        return
+    if not isinstance(b, dict):
+        raise BadRequest("bundle must be an object")
+    st = b.get("state")
+    if st is not None and not isinstance(st, dict):
+        raise BadRequest("bundle.state must be an object")
+    for k in ("summary",):
+        if st and not isinstance(st.get(k, ""), str):
+            raise BadRequest(f"bundle.state.{k} must be a string")
+    for k in ("decisions", "files", "open_questions"):
+        if st and not isinstance(st.get(k, []), list):
+            raise BadRequest(f"bundle.state.{k} must be a list")
+    for k in ("diff", "origin"):
+        if not isinstance(b.get(k) or "", str):
+            raise BadRequest(f"bundle.{k} must be a string")
+    if b.get("base") is not None and not isinstance(b["base"], str):
+        raise BadRequest("bundle.base must be a string")
 
 
 def _hash(token: str) -> str:
@@ -83,6 +112,9 @@ class Store:
             return None
         row = self.db.execute("SELECT subject FROM tokens WHERE hash=?", (_hash(token),)).fetchone()
         return row["subject"] if row else None
+
+    def revoke(self, subject: str) -> None:
+        self.db.execute("DELETE FROM tokens WHERE subject=?", (subject,))
 
     def has_subject(self, subject: str) -> bool:
         return self.db.execute("SELECT 1 FROM tokens WHERE subject=?", (subject,)).fetchone() is not None
@@ -167,35 +199,82 @@ class Hub:
             if p.risky and not confirm_risky:
                 return 412, {"error": "confirm_required", "risky": [c.line() for c in p.risky]}
             self.store.set_live(target)
+            wanted = {a["name"] for a in target.get("agents", [])}
+            # A removed agent loses its token now; if it comes back it gets a new one.
+            removed = {a.name for a in live.agents} - wanted - {"owner"}
+            for name in removed:
+                self.store.revoke(name)
             issued = {}
-            for a in target.get("agents", []):
-                if not self.store.has_subject(a["name"]):
-                    issued[a["name"]] = self.store.issue(a["name"])
-            self.store.audit(actor, "mesh.apply", plan_id=plan_id, changes=[c.line() for c in p.changes])
+            for name in sorted(wanted):
+                if not self.store.has_subject(name):
+                    issued[name] = self.store.issue(name)
+            revoked = self._recheck_open(self.store.live_mesh())
+            self.store.audit(actor, "mesh.apply", plan_id=plan_id, changes=[c.line() for c in p.changes],
+                             revoked_requests=revoked)
             self.store.db.commit()
-        if issued:
-            self._save_tokens(issued)
-        return 200, {"applied": plan_id, "digest": row["target"], "new_agent_tokens": sorted(issued)}
+            self.cond.notify_all()
+        if issued or removed:
+            self._save_tokens(issued, drop=removed)
+        return 200, {"applied": plan_id, "digest": row["target"], "new_agent_tokens": sorted(issued),
+                     "removed_agent_tokens": sorted(removed), "revoked_requests": revoked}
 
-    def _save_tokens(self, issued: dict[str, str]) -> None:
+    def _recheck_open(self, mesh: Mesh) -> list[str]:
+        """Requests the new mesh no longer allows stop here, before anyone runs them.
+
+        A running one is left to finish: it was allowed when it started, and its
+        worker (if removed) can no longer report, so it ends as lost.
+        """
+        revoked = []
+        rows = self.store.db.execute(
+            "SELECT id, frm, to_agent, kind, capability FROM requests WHERE status IN ('queued','pending_approval')"
+        ).fetchall()
+        for r in rows:
+            d = policy.authorize(mesh, r["frm"], r["to_agent"], r["kind"], r["capability"], (), time.time())
+            if not d.allowed:
+                self.store.update(r["id"], status="denied", reason=f"revoked:{d.reason}")
+                revoked.append(r["id"])
+        return revoked
+
+    def _save_tokens(self, issued: dict[str, str], drop: set[str] | frozenset = frozenset()) -> None:
         if not self.tokens_file:
             return
-        data = json.loads(self.tokens_file.read_text()) if self.tokens_file.exists() else {}
-        data.update(issued)
-        self.tokens_file.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(self.tokens_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as f:
-            json.dump(data, f, indent=2)
+        with self.store.lock:
+            data = json.loads(self.tokens_file.read_text()) if self.tokens_file.exists() else {}
+            data.update(issued)
+            for name in drop:
+                data.pop(name, None)
+            self.tokens_file.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.tokens_file.with_name(f".{self.tokens_file.name}.{os.getpid()}.tmp")
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w") as f:
+                json.dump(data, f, indent=2)
+            os.replace(tmp, self.tokens_file)  # a reader never sees half a file
+
+    def _sweep_lost(self) -> None:
+        now = time.time()
+        limits = {a.name: a.timeout_s for a in self.store.live_mesh().agents}
+        rows = self.store.db.execute("SELECT id, to_agent, updated_at FROM requests WHERE status='running'").fetchall()
+        lost = [r["id"] for r in rows if now - r["updated_at"] > limits.get(r["to_agent"], 0) + LOST_GRACE_S]
+        for rid in lost:
+            self.store.update(rid, status="failed", error="worker_lost: no result before the agent's timeout")
+            self.store.audit("hub", "request.lost", id=rid)
+        if lost:
+            self.store.db.commit()
+            self.cond.notify_all()
 
     def directory(self, agent: str) -> tuple[int, dict]:
         return 200, {"agent": agent, "peers": policy.directory(self.store.live_mesh(), agent)}
 
     def create(self, frm: str, body: dict) -> tuple[int, dict]:
         to, kind = body.get("to"), body.get("kind", "consulta")
-        content = (body.get("content") or "").strip()
-        if not to or not content:
+        content = body.get("content") or ""
+        if not isinstance(to, str) or not isinstance(content, str) or not to or not content.strip():
             return 400, {"error": "to_and_content_required"}
+        content = content.strip()
+        if body.get("capability") is not None and not isinstance(body["capability"], str):
+            return 400, {"error": "bad_request", "message": "capability must be a string"}
         bundle = body.get("bundle") or None
+        _check_bundle(bundle)
         with self.store.lock:
             mesh = self.store.live_mesh()
             d = policy.authorize(mesh, frm, to, kind, body.get("capability"),
@@ -220,6 +299,7 @@ class Hub:
         return 202, {"id": rid, "status": status, "approval": d.approval}
 
     def get(self, who: str, rid: str) -> tuple[int, dict]:
+        self._sweep_lost()
         r = self.store.request(rid)
         if not r:
             return 404, {"error": "not_found"}
@@ -272,6 +352,9 @@ class Hub:
     def claim(self, agent: str, wait: float) -> tuple[int, dict]:
         deadline = time.time() + max(0.0, min(wait, 30.0))
         with self.cond:
+            if agent not in {a.name for a in self.store.live_mesh().agents}:
+                return 403, {"error": "not_in_mesh"}
+            self._sweep_lost()
             while True:
                 row = self.store.db.execute(
                     "SELECT * FROM requests WHERE to_agent=? AND status='queued' ORDER BY created_at LIMIT 1",
@@ -304,6 +387,10 @@ class Hub:
             if r["status"] != "running":
                 return 409, {"error": "not_running", "status": r["status"]}
             ok = not body.get("error")
+            if ok and not isinstance(body.get("result"), (dict, type(None))):
+                return 400, {"error": "bad_request", "message": "result must be an object"}
+            if ok:
+                _check_bundle((body.get("result") or {}).get("bundle"))
             self.store.update(rid, status="completed" if ok else "failed",
                               result=json.dumps(body.get("result")) if ok else None,
                               error=None if ok else str(body["error"])[:2000])
@@ -362,8 +449,17 @@ def make_handler(hub: Hub):
                 body = self._body() if method == "POST" else {}
             except (ValueError, json.JSONDecodeError) as e:
                 return self._send(400, {"error": str(e) or "bad_json"})
+            if not isinstance(body, dict):
+                return self._send(400, {"error": "bad_json", "message": "the body must be a JSON object"})
             with hub.store.lock:  # one sqlite connection; claim() releases it while it waits
-                status, out = self.dispatch(method, parts[1:] if parts[:1] == ["v1"] else [None], who, qs, body)
+                try:
+                    status, out = self.dispatch(method, parts[1:] if parts[:1] == ["v1"] else [None], who, qs, body)
+                except (BadRequest, ValueError, TypeError) as e:
+                    hub.store.db.rollback()  # never leave half a change for the next commit
+                    status, out = 400, {"error": "bad_request", "message": str(e)[:200]}
+                except Exception:
+                    hub.store.db.rollback()
+                    status, out = 500, {"error": "internal"}
             self._send(status, out)
 
         def dispatch(self, m, p, who, qs, body):

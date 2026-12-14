@@ -1,3 +1,5 @@
+import pytest
+
 from orquesta_mesh import context
 from orquesta_mesh.context import Bundle, State
 from orquesta_mesh.model import Agent
@@ -149,3 +151,50 @@ def test_hub_state_is_ignored(repo):
     sub.mkdir()
     open_hub(sub)
     assert _g(repo, "status", "--porcelain", "--untracked-files=all", "--", "team") == ""
+
+
+def test_tracked_build_folders_still_travel(repo):
+    (repo / "build").mkdir()
+    (repo / "build" / "gen.py").write_text("X = 1\n")
+    sh(repo, "git", "add", "build/gen.py")
+    sh(repo, "git", "commit", "-qm", "tracked build dir")
+    (repo / "build" / "gen.py").write_text("X = 2\n")
+    (repo / "dist").mkdir()
+    (repo / "dist" / "out.js").write_text("junk\n")  # untracked junk stays out
+    files = context.diff_files(context.capture(repo).diff)
+    assert files == ["build/gen.py"]
+
+
+def test_apply_from_a_subfolder_reaches_the_whole_repo(repo):
+    (repo / "pkg").mkdir()
+    (repo / "pkg" / "a.py").write_text("A = 1\n")
+    (repo / "top.py").write_text("T = 1\n")
+    d = context.capture(repo).diff
+    sh(repo, "git", "clean", "-fdq")
+    (repo / "pkg").mkdir()
+    context.apply(repo / "pkg", d)
+    assert (repo / "top.py").exists() and (repo / "pkg" / "a.py").exists()
+
+
+def test_conflicting_context_leaves_no_worktree(repo):
+    (repo / "calc.py").write_text("def add(a, b):\n    return 'theirs'\n")
+    incoming = context.capture(repo, origin="x")
+    sh(repo, "git", "checkout", "--", "calc.py")
+    (repo / "calc.py").write_text("def add(a, b):\n    return 'ours'\n")
+    sh(repo, "git", "commit", "-qam", "ours")
+    incoming.base = sh(repo, "git", "rev-parse", "HEAD")  # same base, different line: a real conflict
+    with pytest.raises(context.ContextError):
+        context.open_workspace(repo, "r1", incoming)
+    assert "mesh/r1" not in sh(repo, "git", "branch")
+    assert not (repo / ".mesh" / "worktrees" / "r1").exists()
+
+
+def test_apply_conflict_names_the_files(repo):
+    (repo / "calc.py").write_text("def add(a, b):\n    return 'theirs'\n")
+    d = context.capture(repo).diff
+    sh(repo, "git", "checkout", "--", "calc.py")
+    (repo / "calc.py").write_text("def add(a, b):\n    return 'ours'\n")
+    sh(repo, "git", "commit", "-qam", "ours")
+    with pytest.raises(context.ApplyConflict) as e:
+        context.apply(repo, d)
+    assert e.value.files == ["calc.py"]

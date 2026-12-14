@@ -5,9 +5,11 @@ The architect (Claude Code) hands the implementation to the builder (Codex) alon
 its uncommitted work, then the builder asks the architect for a review.
 
 ```bash
-cp -r repo /tmp/slug && cd /tmp/slug && git init -q && git add -A && git commit -qm init
-cp -r <this folder>/{mesh.jsonc,agents} /tmp/slug/team/   # or: orquesta-mesh create mesh team
-cd team
+cp -r repo /tmp/slug && cd /tmp/slug
+mkdir team && cp -r <this folder>/{mesh.jsonc,agents,.gitignore} team/
+echo "# slug" > README.md
+git init -q && git add README.md team && git commit -qm init   # the spec stays uncommitted:
+cd team                                                          # it is your work in progress
 
 orquesta-mesh check
 
@@ -21,6 +23,6 @@ orquesta-mesh kickoff --from builder --to architect --share-diff \
   "Review slugify() against its docstring. Edge cases I missed?"
 ```
 
-Running it on 2026-12-14, Codex implemented it in about 30 s (2 tests passing) and Claude's
+Running it on 2026-12-14, Codex implemented it in about 60 s (2 tests passing) and Claude's
 review found that a first word longer than `max_len` is cut mid-word, and that a `-` exactly
 at `max_len` drops a whole word.

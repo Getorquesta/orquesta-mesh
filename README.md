@@ -39,7 +39,7 @@ orquesta-mesh is the missing layer between them:
 - **Mesh as code.** One `mesh.jsonc` says who may ask whom, and for what. Deny by default.
   `plan` shows the change, `apply` makes it live, and every request is audited.
 - **Real multiplayer.** A request carries a **context bundle**: the requester's state
-  (summary, decisions, open questions) plus a `git diff` of its uncommitted work. The other
+  (summary, decisions, open questions) plus a `git diff` of its work in progress (unpushed and uncommitted). The other
   agent starts exactly where you are and sends back **only its own diff**, which you can apply
   on top of yours.
 - **Any program.** Engines for `claude`, `codex`, `gemini` and `kiro-cli` are built in. Anything
@@ -121,7 +121,7 @@ team/
 ### 5. Kick it off
 
 Write a spec and a failing test, then hand the implementation to Codex **with your
-uncommitted work attached**:
+work in progress attached**:
 
 ```bash
 orquesta-mesh kickoff --from architect --to builder --encargo --share-diff \
@@ -249,13 +249,15 @@ No. Consultas run with each CLI's read-only mode (`--permission-mode plan`, `-s 
 [security](docs/concepts/security.md) for what that does and does not protect.
 
 **What leaves my machine with `--share-diff`?**
-The `git diff` of your uncommitted work against `HEAD`, untracked files included. `.env*`, keys,
+One `git diff` of your work in progress: unpushed commits, uncommitted changes and untracked
+files, measured from the newest commit your remote already has. `.env*`, keys,
 `.npmrc`/`.netrc`, `node_modules`, virtualenvs and build output are always excluded. Nothing is
 sent unless you pass `--share-diff`, and an edge can forbid it (`"share_diff": false`).
 
 **Do both sides need the same repository?**
-For diffs, both need the base commit (a shared remote is enough). If the target doesn't have
-it, the work starts from its own `HEAD` and the diff is applied with a 3-way merge.
+A shared remote is enough: the diff starts from a commit the remote has, and the target fetches
+it if needed. Without one, the work starts from the target's own `HEAD`, the diff is applied
+3-way, and the agent is told it may be missing context.
 
 **Is there a hosted version?**
 [Orquesta](https://getorquesta.com) runs the same model as a service: a dashboard,

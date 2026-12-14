@@ -19,7 +19,7 @@ from rich.tree import Tree
 
 from .. import __version__, context, policy
 from ..client import Client, HubError, apply_result, work_once
-from ..context import ContextError, State
+from ..context import ApplyConflict, ContextError, State
 from ..engines import EngineError
 from ..local import MeshDenied
 from ..model import MeshConfigError, load_project
@@ -219,6 +219,8 @@ def _deny_hint(reason: str) -> str:
         "not_approved": "The owner did not approve it.",
         "unknown_agent": "Check the agent names with `orquesta-mesh graph`.",
         "share_diff_disabled": "This edge has share_diff: false.",
+        "unauthorized": "The token is wrong or was revoked: check MESH_TOKEN, or ask the owner for rotate-token.",
+        "not_in_mesh": "This agent is not in the live mesh any more.",
     }.get(reason, "")
 
 
@@ -427,7 +429,11 @@ def serve(agent, path, token, once) -> None:
         try:
             rid = work_once(c, a, mesh.workdir(agent), wait=20, log=log)
         except HubError as e:
-            fail(str(e))
+            if e.status in (401, 403):
+                fail(str(e), _hub_hint(e.status))
+            log(f"hub said {e}; retrying")
+            time.sleep(5)
+            continue
         except OSError as e:
             log(f"hub unreachable: {e}; retrying")
             time.sleep(5)
@@ -561,7 +567,29 @@ def directory(path, as_agent) -> None:
 
 
 def main() -> None:
-    cli()
+    try:
+        cli(standalone_mode=False)
+    except click.exceptions.Abort:
+        console.print("[dim]aborted[/]")
+        sys.exit(130)
+    except click.ClickException as e:
+        e.show()
+        sys.exit(e.exit_code)
+    except ApplyConflict as e:
+        fail(str(e), "the other files were applied; fix the markers, then git add them")
+    except ContextError as e:
+        fail(str(e))
+    except HubError as e:
+        fail(str(e), _hub_hint(e.status))
+    except OSError as e:  # connection refused, DNS, timeouts
+        fail(f"cannot reach the hub at {hub_url()}: {getattr(e, 'reason', e)}",
+             "start it with: orquesta-mesh hub (or set MESH_HUB)")
+
+
+def _hub_hint(status: int) -> str | None:
+    return {401: "the token is wrong or was revoked (rotate-token, or check MESH_TOKEN)",
+            403: "the hub refused it: check the mesh with orquesta-mesh graph",
+            409: "it changed meanwhile: look again and retry"}.get(status)
 
 
 if __name__ == "__main__":

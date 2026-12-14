@@ -32,6 +32,14 @@ class ContextError(RuntimeError):
     pass
 
 
+class ApplyConflict(ContextError):
+    """The diff was applied, but some files hold conflict markers to resolve."""
+
+    def __init__(self, files: list[str]):
+        super().__init__(f"applied with conflicts in {', '.join(files)}: resolve the <<<<<<< markers")
+        self.files = files
+
+
 @dataclass
 class State:
     summary: str = ""
@@ -108,8 +116,18 @@ def diff_files(diff: str) -> list[str]:
     return out
 
 
-def _excludes() -> list[str]:
-    return [f":(exclude,glob)**/{g}" for g in (*SECRET_GLOBS, *JUNK_GLOBS)]
+def _excludes(junk: bool = True) -> list[str]:
+    return [f":(exclude,glob)**/{g}" for g in (*SECRET_GLOBS, *(JUNK_GLOBS if junk else ()))]
+
+
+def _stage(top: str | Path, env: dict | None = None) -> None:
+    """Stage the whole tree: secrets never, build junk only if git already tracks it.
+
+    A repository that commits ``build/`` or ``dist/`` (or a source package named
+    ``build``) keeps those changes; untracked junk stays out of the diff.
+    """
+    git(top, "add", "-A", "--", ".", *_excludes(), env=env)
+    git(top, "add", "-u", "--", ".", *_excludes(junk=False), env=env)
 
 
 def shared_base(path: str | Path) -> str | None:
@@ -155,8 +173,8 @@ def capture(workdir: str | Path, state: State | None = None, origin: str = "",
             # A fresh mtime would make those edits look clean and drop them.
             shutil.copy2(real_index, idx)
         env = {"GIT_INDEX_FILE": str(idx)}
-        git(top, "add", "-A", "--", ".", *_excludes(), env=env)
-        diff = git(top, "diff", "--cached", "--binary", base, "--", ".", *_excludes(), env=env)
+        _stage(top, env)
+        diff = git(top, "diff", "--cached", "--binary", base, "--", ".", *_excludes(junk=False), env=env)
     if len(diff.encode()) > MAX_DIFF_BYTES:
         raise ContextError(f"diff is {len(diff.encode())} bytes, over the {MAX_DIFF_BYTES} cap")
     st = state or State()
@@ -169,6 +187,9 @@ def apply(workdir: str | Path, diff: str, *, check_only: bool = False) -> list[s
     """Apply a bundle diff to a working tree (3-way when possible). Returns touched files."""
     if not diff.strip():
         return []
+    # Paths in the diff are relative to the repository root; applied from a
+    # subfolder, git would silently skip every file outside it.
+    workdir = git(workdir, "rev-parse", "--show-toplevel").strip()
     args = ["apply", "--whitespace=nowarn", "--binary"]
     if check_only:
         args.append("--check")
@@ -177,7 +198,15 @@ def apply(workdir: str | Path, diff: str, *, check_only: bool = False) -> list[s
     except ContextError:
         # Their tree moved since the base: a 3-way merge can still place it
         # (it stages the result, and leaves conflict markers if it must).
-        git(workdir, *args, "--3way", "-", input=diff)
+        try:
+            git(workdir, *args, "--3way", "-", input=diff)
+        except ContextError as e:
+            if check_only:
+                raise
+            conflicted = git(workdir, "diff", "--name-only", "--diff-filter=U", check=False).split()
+            if conflicted:
+                raise ApplyConflict(conflicted) from e
+            raise
     return diff_files(diff)
 
 
@@ -225,15 +254,19 @@ def open_workspace(repo: str | Path, request_id: str, incoming: Bundle | None) -
     path.parent.mkdir(parents=True, exist_ok=True)
     _ignore_mesh_dir(repo)
     git(repo, "worktree", "add", "-q", "-b", branch, str(path), base)
-    start = base
+    ws = Workspace(path=path, repo=repo, branch=branch, start=base, missing_base=missing)
     if incoming and incoming.diff.strip():
-        apply(path, incoming.diff)
-        start = commit_all(path, f"mesh: context from {incoming.origin or 'requester'}") or base
-    return Workspace(path=path, repo=repo, branch=branch, start=start, missing_base=missing)
+        try:
+            apply(path, incoming.diff)
+            ws.start = commit_all(path, f"mesh: context from {incoming.origin or 'requester'}") or base
+        except ContextError as e:
+            ws.remove()  # no leaked worktree or branch for a request that cannot start
+            raise ContextError(f"their work in progress does not apply here: {e}") from e
+    return ws
 
 
 def commit_all(path: str | Path, message: str) -> str | None:
-    git(path, "add", "-A", "--", ".", *_excludes())
+    _stage(path)
     git(path, "-c", "user.name=orquesta-mesh", "-c", "user.email=mesh@localhost", "-c", "commit.gpgsign=false",
         "commit", "-q", "--no-verify", "--allow-empty", "-m", message)
     return head(path)

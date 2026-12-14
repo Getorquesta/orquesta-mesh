@@ -12,6 +12,10 @@ anything you don't fully trust.
 - **Encargos need approval** by default, from the owner or the target, never the requester.
 - **Mesh changes are owner-only**, go through `plan`/`apply`, and risky ones need confirmation.
 - **Scoped reads.** An agent can read only requests it sent or received.
+- **Revocation is immediate.** Removing an agent or an edge revokes the agent's token and stops
+  every waiting request the new mesh no longer allows; nothing approved earlier sneaks through.
+- **Malformed input is refused whole.** A bad body gets a 400 and the database is rolled back:
+  no half-written request, and no crashed worker.
 - **Secrets stay home.** Bundles never include `.env*`, keys, `.npmrc`/`.netrc`; tokens are
   stored hashed; prompts go on stdin, not argv.
 - **Audit.** Every decision is logged by the hub.

@@ -27,6 +27,7 @@ Enforce = Literal["on", "shadow", "off"]
 
 ENGINES = ("claude", "codex", "gemini", "kiro", "command")
 NAME_RE = re.compile(r"^[a-z][a-z0-9-]{0,47}$")
+RESERVED = ("owner", "hub")
 
 
 class MeshConfigError(ValueError):
@@ -50,6 +51,8 @@ class Agent:
     def __post_init__(self) -> None:
         if not NAME_RE.match(self.name):
             raise MeshConfigError(f"agent name {self.name!r}: use lowercase letters, digits and dashes")
+        if self.name in RESERVED:
+            raise MeshConfigError(f"agent name {self.name!r} is reserved (the hub's owner, or the hub itself)")
         if self.engine not in ENGINES:
             raise MeshConfigError(f"agent {self.name}: engine must be one of {', '.join(ENGINES)}")
         if self.engine == "command" and not self.command:
