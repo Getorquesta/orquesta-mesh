@@ -80,3 +80,72 @@ def test_apply_does_not_stage(repo):
     context.apply(repo, d)
     assert "b + a" in (repo / "calc.py").read_text()
     assert sh(repo, "git", "diff", "--cached", "--name-only") == ""
+
+
+def _g(path, *args):
+    import subprocess
+    return subprocess.run(["git", "-c", "commit.gpgsign=false", *args], cwd=path, check=True,
+                          capture_output=True, text=True).stdout.strip()
+
+
+def _clones(tmp_path):
+    seed = tmp_path / "seed"
+    seed.mkdir()
+    _g(seed, "init", "-q", "-b", "main")
+    (seed / "a.txt").write_text("a\n")
+    _g(seed, "add", "-A")
+    _g(seed, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    _g(tmp_path, "clone", "-q", "--bare", str(seed), "origin.git")
+    for name in ("A", "B"):
+        _g(tmp_path, "clone", "-q", "origin.git", name)
+        _g(tmp_path / name, "config", "user.name", "t")
+        _g(tmp_path / name, "config", "user.email", "t@t")
+    return tmp_path / "A", tmp_path / "B"
+
+
+def test_unpushed_commits_travel_in_the_diff(tmp_path):
+    from orquesta_mesh import context
+
+    a, b = _clones(tmp_path)
+    pushed = context.head(a)
+    (a / "lib.py").write_text("def f():\n    return 1\n")
+    _g(a, "add", "-A")
+    _g(a, "commit", "-qm", "local only")
+    (a / "wip.py").write_text("x = 1\n")
+    bundle = context.capture(a, origin="A")
+    assert bundle.base == pushed
+    assert set(context.diff_files(bundle.diff)) == {"lib.py", "wip.py"}
+    ws = context.open_workspace(b, "r1", bundle)
+    try:
+        assert ws.missing_base is None
+        assert (ws.path / "lib.py").exists() and (ws.path / "wip.py").exists()
+    finally:
+        ws.remove()
+
+
+def test_missing_base_is_reported(tmp_path):
+    from orquesta_mesh import context
+
+    a, b = _clones(tmp_path)
+    bundle = context.capture(a, origin="A")
+    bundle.base = "0" * 40
+    ws = context.open_workspace(b, "r2", bundle)
+    try:
+        assert ws.missing_base == "0" * 40
+    finally:
+        ws.remove()
+
+
+def test_no_remote_base_is_head(repo):
+    from orquesta_mesh import context
+
+    assert context.shared_base(repo) == context.head(repo)
+
+
+def test_hub_state_is_ignored(repo):
+    from orquesta_mesh.hub import open_hub
+
+    sub = repo / "team"
+    sub.mkdir()
+    open_hub(sub)
+    assert _g(repo, "status", "--porcelain", "--untracked-files=all", "--", "team") == ""

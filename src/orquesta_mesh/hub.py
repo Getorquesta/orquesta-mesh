@@ -405,6 +405,13 @@ def open_hub(root: Path) -> tuple[Hub, str | None]:
     """Open (or create) the hub state in ``root/.mesh``. Returns the owner token on first start."""
     state = root / ".mesh"
     state.mkdir(parents=True, exist_ok=True)
+    state.chmod(0o700)
+    try:  # tokens live here: never let `git add -A` pick them up
+        from .context import ignore_mesh_dir
+
+        ignore_mesh_dir(root)
+    except Exception:
+        pass
     store = Store(state / "hub.db")
     hub = Hub(store, tokens_file=state / "tokens.json")
     owner = None

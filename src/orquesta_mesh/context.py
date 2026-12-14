@@ -68,11 +68,14 @@ class Bundle:
 
 
 def git(cwd: str | Path, *args: str, env: dict | None = None, input: str | None = None,
-        check: bool = True) -> str:
+        check: bool = True, timeout: float | None = None) -> str:
     full_env = {**os.environ, **(env or {})}
     full_env.setdefault("GIT_TERMINAL_PROMPT", "0")
-    p = subprocess.run(["git", *args], cwd=str(cwd), env=full_env, input=input,
-                       capture_output=True, text=True)
+    try:
+        p = subprocess.run(["git", *args], cwd=str(cwd), env=full_env, input=input,
+                           capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired as e:
+        raise ContextError(f"git {args[0]} timed out after {timeout:.0f}s") from e
     if check and p.returncode != 0:
         raise ContextError(f"git {' '.join(args)}: {p.stderr.strip() or p.stdout.strip()}")
     return p.stdout
@@ -109,13 +112,35 @@ def _excludes() -> list[str]:
     return [f":(exclude,glob)**/{g}" for g in (*SECRET_GLOBS, *JUNK_GLOBS)]
 
 
+def shared_base(path: str | Path) -> str | None:
+    """The newest commit of HEAD's history that a remote already has.
+
+    The other side can only start from a commit it has. Work committed locally
+    but not pushed yet must travel in the diff, so the base steps back past it.
+    With no remotes (one machine, one repository) that is simply HEAD.
+    """
+    h = head(path)
+    if h is None or not git(path, "for-each-ref", "--count=1", "refs/remotes").strip():
+        return h
+    local_only = git(path, "rev-list", "--topo-order", "HEAD", "--not", "--remotes").split()
+    if not local_only:
+        return h
+    parents = git(path, "rev-list", "--parents", "-n", "1", local_only[-1]).split()[1:]
+    return parents[0] if parents else h  # history never shared with the remote: best effort
+
+
 def capture(workdir: str | Path, state: State | None = None, origin: str = "",
             base: str | None = None) -> Bundle:
-    """Snapshot uncommitted work (tracked + untracked) as a diff against ``base`` (HEAD)."""
+    """Snapshot your work as a diff the other side can apply.
+
+    The diff runs from ``base`` (by default the newest commit a remote already
+    has, see :func:`shared_base`) to the working tree: unpushed commits,
+    staged and unstaged changes, and untracked files.
+    """
     workdir = Path(workdir)
     if not is_repo(workdir):
         raise ContextError(f"{workdir} is not a git repository; a diff needs one")
-    base = base or head(workdir)
+    base = base or shared_base(workdir)
     if base is None:
         raise ContextError(f"{workdir} has no commits yet; commit once so both sides share a base")
     top = Path(git(workdir, "rev-parse", "--show-toplevel").strip())
@@ -125,7 +150,10 @@ def capture(workdir: str | Path, state: State | None = None, origin: str = "",
     with tempfile.TemporaryDirectory(prefix="mesh-idx-") as tmp:
         idx = Path(tmp) / "index"
         if real_index.exists():
-            shutil.copyfile(real_index, idx)
+            # copy2 keeps the index's mtime: git compares it with each entry's
+            # mtime to catch same-size edits made in the same tick ("racy git").
+            # A fresh mtime would make those edits look clean and drop them.
+            shutil.copy2(real_index, idx)
         env = {"GIT_INDEX_FILE": str(idx)}
         git(top, "add", "-A", "--", ".", *_excludes(), env=env)
         diff = git(top, "diff", "--cached", "--binary", base, "--", ".", *_excludes(), env=env)
@@ -161,6 +189,7 @@ class Workspace:
     repo: Path
     branch: str
     start: str  # commit the result diff is measured against
+    missing_base: str | None = None  # the requester's base, when this repo doesn't have it
 
     def result(self, origin: str) -> Bundle:
         return capture(self.path, origin=origin, base=self.start)
@@ -177,9 +206,17 @@ def open_workspace(repo: str | Path, request_id: str, incoming: Bundle | None) -
     already has those changes) can apply it on top of their own tree.
     """
     repo = Path(git(repo, "rev-parse", "--show-toplevel").strip())
-    base = None
-    if incoming and incoming.base and has_commit(repo, incoming.base):
-        base = incoming.base
+    base = missing = None
+    if incoming and incoming.base:
+        if not has_commit(repo, incoming.base) and git(repo, "remote").strip():
+            try:  # they pushed it and we haven't fetched yet
+                git(repo, "fetch", "-q", "--all", timeout=60)
+            except ContextError:
+                pass
+        if has_commit(repo, incoming.base):
+            base = incoming.base
+        else:
+            missing = incoming.base
     base = base or head(repo)
     if base is None:
         raise ContextError(f"{repo} has no commits")
@@ -192,7 +229,7 @@ def open_workspace(repo: str | Path, request_id: str, incoming: Bundle | None) -
     if incoming and incoming.diff.strip():
         apply(path, incoming.diff)
         start = commit_all(path, f"mesh: context from {incoming.origin or 'requester'}") or base
-    return Workspace(path=path, repo=repo, branch=branch, start=start)
+    return Workspace(path=path, repo=repo, branch=branch, start=start, missing_base=missing)
 
 
 def commit_all(path: str | Path, message: str) -> str | None:
@@ -202,11 +239,19 @@ def commit_all(path: str | Path, message: str) -> str | None:
     return head(path)
 
 
-def _ignore_mesh_dir(repo: Path) -> None:
-    exclude = Path(git(repo, "rev-parse", "--git-path", "info/exclude").strip())
+def ignore_mesh_dir(path: str | Path) -> None:
+    """Keep every ``.mesh/`` (worktrees, the hub's database and tokens) out of git, wherever it is."""
+    path = Path(path)
+    if not is_repo(path):
+        return
+    top = Path(git(path, "rev-parse", "--show-toplevel").strip())
+    exclude = Path(git(top, "rev-parse", "--git-path", "info/exclude").strip())
     if not exclude.is_absolute():
-        exclude = repo / exclude
+        exclude = top / exclude
     exclude.parent.mkdir(parents=True, exist_ok=True)
     text = exclude.read_text() if exclude.exists() else ""
-    if "/.mesh/" not in text.splitlines():
-        exclude.write_text(text + ("" if text.endswith("\n") or not text else "\n") + "/.mesh/\n")
+    if ".mesh/" not in text.splitlines():
+        exclude.write_text(text + ("" if text.endswith("\n") or not text else "\n") + ".mesh/\n")
+
+
+_ignore_mesh_dir = ignore_mesh_dir

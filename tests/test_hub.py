@@ -142,3 +142,19 @@ def test_rotate_token_cli(tmp_path):
     assert hub.store.subject(old) is None and hub.store.subject(new) == "owner"
     r = CliRunner().invoke(cli, ["rotate-token", "ghost", "--path", str(tmp_path)])
     assert r.exit_code != 0
+
+
+def test_cli_output_is_not_parsed_as_markup():
+    from rich.console import Console
+    from orquesta_mesh.cli import main
+
+    rec = Console(record=True, width=100)
+    old = main.console
+    main.console = rec
+    try:
+        main._show_result("check `slug[max_len] == \"-\"` and [red]this[/]", "", None, 3)
+        main.fail.__globals__  # noqa: B018
+    finally:
+        main.console = old
+    text = rec.export_text()
+    assert "slug[max_len]" in text and "[red]this[/]" in text

@@ -38,7 +38,7 @@ class Result:
                 "branch": self.branch}
 
 
-def build_prompt(req: Request, agent: Agent, incoming_applied: bool) -> str:
+def build_prompt(req: Request, agent: Agent, incoming_applied: bool, missing_base: str | None = None) -> str:
     b = req.bundle
     lines = [
         f"You are `{agent.name}`, one agent in an agent mesh. `{req.frm}` sent you a "
@@ -68,10 +68,16 @@ def build_prompt(req: Request, agent: Agent, incoming_applied: bool) -> str:
         lines += [""]
     if b.diff.strip():
         if incoming_applied:
-            lines += [f"## Their uncommitted changes ({b.stat()})",
+            lines += [f"## Their work in progress ({b.stat()})",
                       f"Already applied in this folder on top of {str(b.base)[:12]}. Build on them.", ""]
         else:
-            lines += [f"## Their uncommitted changes ({b.stat()})", "```diff", b.diff[:60_000], "```", ""]
+            lines += [f"## Their work in progress ({b.stat()})", "```diff", b.diff[:60_000], "```", ""]
+    if missing_base:
+        lines += ["## Warning: different starting point",
+                  f"`{req.frm}` works from commit {missing_base[:12]}, which this repository does not have "
+                  "(not pushed, or a different repository). This folder is at your own latest commit"
+                  + (" with their changes applied on top" if incoming_applied else "") + ". "
+                  "If something they mention is not here, say so plainly instead of guessing.", ""]
     return "\n".join(lines)
 
 
@@ -91,7 +97,10 @@ def execute(agent: Agent, workdir: Path, req: Request, *, keep_branch: bool = Tr
     say(f"worktree {ws.path.relative_to(ws.repo)} on {ws.branch}" + (f", applied {req.bundle.stat()}" if applied else ""))
     try:
         say(f"running {agent.engine}")
-        r = engines.run(agent, build_prompt(req, agent, incoming_applied=applied), ws.path, req.kind,
+        if ws.missing_base:
+            say(f"warning: base {ws.missing_base[:12]} is not in this repository; working from {ws.start[:12]}")
+        r = engines.run(agent, build_prompt(req, agent, incoming_applied=applied, missing_base=ws.missing_base),
+                        ws.path, req.kind,
                         extra_env={"MESH_REQUEST_ID": req.id, "MESH_FROM": req.frm})
         if req.kind == "consulta":
             return Result(req.id, r.output, Bundle(origin=agent.name))

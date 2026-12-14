@@ -42,7 +42,11 @@ def run_local(mesh: "Mesh", *, frm: str, to: str, content: str, kind: str = "con
     if share_diff:
         if not edge_allows_diff:
             raise MeshDenied("share_diff_disabled")
-        bundle = context.capture(mesh.workdir(frm), state=state, origin=frm)
+        src, dst = mesh.workdir(frm), mesh.workdir(to)
+        # Same machine: if the target already has our HEAD, only uncommitted work needs to travel.
+        h = context.head(src)
+        base = h if h and context.is_repo(dst) and context.has_commit(dst, h) else None
+        bundle = context.capture(src, state=state, origin=frm, base=base)
 
     req = Request(id=new_request_id(), frm=frm, to=to, kind=kind, content=content,
                   capability=capability, bundle=bundle)

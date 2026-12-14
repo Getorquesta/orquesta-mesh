@@ -10,6 +10,8 @@ from pathlib import Path
 
 import click
 from rich.console import Console
+from rich.markdown import Markdown
+from rich.markup import escape
 from rich.panel import Panel
 from rich.syntax import Syntax
 from rich.table import Table
@@ -32,7 +34,7 @@ def panel(body, title: str, color: str = ACCENT) -> None:
 
 
 def fail(msg: str, hint: str | None = None) -> None:
-    panel(f"[red]{msg}[/]" + (f"\n\n[dim]{hint}[/]" if hint else ""), "✖ Error", "red")
+    panel(f"[red]{escape(str(msg))}[/]" + (f"\n\n[dim]{hint}[/]" if hint else ""), "✖ Error", "red")
     sys.exit(1)
 
 
@@ -115,7 +117,7 @@ def check(path: str) -> None:
             missing.append(f"{a.name}: workdir {mesh.workdir(a.name)} does not exist")
     _graph(mesh)
     if missing:
-        panel("\n".join(f"[yellow]•[/] {m}" for m in missing), "⚠ Warnings", "yellow")
+        panel("\n".join(f"[yellow]•[/] {escape(m)}" for m in missing), "⚠ Warnings", "yellow")
     else:
         console.print(f"[green]✓[/] {len(mesh.agents)} agents, {len(mesh.edges)} edges, digest [dim]{mesh.digest()}[/]")
 
@@ -169,7 +171,8 @@ def kickoff(frm, to, encargo, capability, share_diff, do_apply, yes, path, summa
     mesh = project(path)
     kind = "encargo" if encargo else "consulta"
     started = time.time()
-    panel(f"[bold]{frm}[/] → [bold]{to}[/]  [dim]{kind}[/]\n\n{content}", "🚀 Request")
+    panel(f"[bold]{frm}[/] → [bold]{to}[/]  [dim]{kind}[/]\n\n{escape(content)}", "🚀 Request")
+    _share_tip(mesh.workdir(frm), share_diff)
 
     def approve(req, decision) -> bool:
         body = f"[bold]{req.frm}[/] wants [bold]{req.to}[/] to run an [magenta]{req.kind}[/]."
@@ -189,7 +192,7 @@ def kickoff(frm, to, encargo, capability, share_diff, do_apply, yes, path, summa
         bundle_state = State(summary=summary, decisions=list(decisions))
         res = run_local(mesh, frm=frm, to=to, content=content, kind=kind, capability=capability,
                         share_diff=share_diff, approve=approve,
-                        progress=lambda m: console.print(f"  [dim]›[/] {m}"),
+                        progress=lambda m: console.print(f"  [dim]›[/] {escape(m)}"),
                         state=bundle_state)
     except MeshDenied as e:
         fail(f"denied: {e.reason}", _deny_hint(e.reason))
@@ -219,11 +222,25 @@ def _deny_hint(reason: str) -> str:
     }.get(reason, "")
 
 
+def _dur(secs: float) -> str:
+    secs = max(0, int(round(secs)))
+    return f"{secs // 60}m {secs % 60:02d}s" if secs >= 60 else f"{secs}s"
+
+
+def _took(r: dict, started: float) -> float:
+    """Time from sending to finishing, as the hub saw it (approval wait included)."""
+    try:
+        return float(r["updated_at"]) - float(r["created_at"])
+    except (KeyError, TypeError, ValueError):
+        return time.time() - started
+
+
 def _show_result(output: str, diff: str, branch: str | None, secs: float) -> None:
-    panel(output or "[dim](no text)[/]", f"✅ Result  [dim]{secs:.0f}s[/]", "green")
+    body = Markdown(output) if output.strip() else "[dim](no text)[/]"
+    panel(body, f"✅ Result  [dim]{_dur(secs)}[/]", "green")
     if diff.strip():
         files = context.diff_files(diff)
-        head = f"{len(files)} file(s): " + ", ".join(files[:12]) + (f"  [dim]branch {branch}[/]" if branch else "")
+        head = escape(f"{len(files)} file(s): " + ", ".join(files[:12])) + (f"  [dim]branch {branch}[/]" if branch else "")
         console.print(Panel(Syntax(diff[:12000], "diff", theme="ansi_dark", word_wrap=True),
                             title=f"[bold green]📦 Diff[/]  [dim]{head}[/]", border_style="green"))
 
@@ -279,7 +296,7 @@ def _print_plan(out: dict) -> None:
     for c in out["changes"]:
         color = {"+": "green", "-": "red", "~": "yellow"}[c[0]]
         risky = "  [bold red]⚠ risky[/]" if c in out["risky"] else ""
-        lines.append(f"[{color}]{c}[/]{risky}")
+        lines.append(f"[{color}]{escape(c)}[/]{risky}")
     lines.append(f"\n[dim]plan {out['plan_id']}  {out['base'][:8]} → {out['target'][:8]}[/]")
     panel("\n".join(lines), "📋 Plan")
 
@@ -299,7 +316,7 @@ def apply(path, token, plan_id, yes) -> None:
         _, out = c.call("POST", "/v1/mesh/apply", {"plan_id": pid, "confirm": yes})
     except HubError as e:
         if e.status == 412:
-            panel("\n".join(e.body.get("risky", [])), "⚠ Risky changes", "yellow")
+            panel(escape("\n".join(e.body.get("risky", []))), "⚠ Risky changes", "yellow")
             if click.confirm("Apply anyway?", default=False):
                 _, out = c.call("POST", "/v1/mesh/apply", {"plan_id": pid, "confirm": True})
             else:
@@ -343,10 +360,13 @@ def ask(to, content, as_agent, encargo, capability, share_diff, do_apply, no_wai
     except HubError as e:
         fail(f"denied: {e.body.get('error')}", _deny_hint(e.body.get("error", "")))
     rid = out["id"]
-    panel(f"[bold]{as_agent}[/] → [bold]{to}[/]  [dim]{'encargo' if encargo else 'consulta'}  {rid}[/]\n\n{content}"
+    panel(f"[bold]{as_agent}[/] → [bold]{to}[/]  [dim]{'encargo' if encargo else 'consulta'}  {rid}[/]\n\n{escape(content)}"
           + (f"\n\n[dim]carries {bundle.stat()}[/]" if bundle and bundle.diff else ""), "🚀 Request sent")
+    _share_tip(workdir, share_diff)
     if no_wait:
-        console.print(rid)
+        if out.get("status") == "pending_approval":
+            console.print(f"  [yellow]✋ waiting for approval[/] [dim](owner: orquesta-mesh approve {rid})[/]")
+        console.print(f"  [dim]follow it with[/] orquesta-mesh result {rid} --as {as_agent}")
         return
     started = time.time()
 
@@ -358,7 +378,7 @@ def ask(to, content, as_agent, encargo, capability, share_diff, do_apply, no_wai
             console.print(f"  [yellow]✋ waiting for approval[/] [dim](orquesta-mesh approve {rid})[/]")
         notes = r.get("progress") or []
         for p in notes[shown["n"]:]:
-            console.print(f"  [dim]›[/] {p['note']}")
+            console.print(f"  [dim]›[/] {escape(str(p['note']))}")
         shown["n"] = len(notes)
 
     r = c.wait(rid, on_change=show)
@@ -366,10 +386,26 @@ def ask(to, content, as_agent, encargo, capability, share_diff, do_apply, no_wai
         fail(f"{r['status']}: {r.get('error') or r.get('reason') or ''}")
     res = r["result"] or {}
     diff = ((res.get("bundle") or {}).get("diff")) or ""
-    _show_result(res.get("output", ""), diff, res.get("branch"), time.time() - started)
+    _show_result(res.get("output", ""), diff, res.get("branch"), _took(r, started))
     if diff.strip() and do_apply:
         files = apply_result(workdir, res)
         console.print(f"[green]✓[/] applied to {len(files)} file(s) in {workdir}")
+    elif diff.strip():
+        console.print(f"  [dim]not applied: orquesta-mesh result {rid} --as {as_agent} --apply[/]")
+
+
+def _share_tip(workdir: Path, share_diff: bool) -> None:
+    """Point out work the other side can't see when it isn't being sent."""
+    if share_diff or not context.is_repo(workdir):
+        return
+    try:
+        base = context.shared_base(workdir)
+        n = len(context.diff_files(context.capture(workdir, base=base).diff)) if base else 0
+    except ContextError:
+        return
+    if n:
+        console.print(f"  [dim]tip: {n} file(s) of your work aren't committed and pushed; the other side won't see them "
+                      "(--share-diff sends them)[/]")
 
 
 @cli.command()
@@ -386,14 +422,14 @@ def serve(agent, path, token, once) -> None:
         fail(f"no agent {agent!r} in this mesh")
     c = Client(hub_url(), token_for(agent, Path(path).resolve(), token))
     panel(f"[bold]{agent}[/] ({a.engine}) in {mesh.workdir(agent)}\nhub {hub_url()}", "🤖 Agent online")
-    log = lambda m: console.print(f"[dim]{time.strftime('%H:%M:%S')}[/] {m}")
+    log = lambda m: console.print(f"[dim]{time.strftime('%H:%M:%S')}[/] {escape(str(m))}")
     while True:
         try:
             rid = work_once(c, a, mesh.workdir(agent), wait=20, log=log)
         except HubError as e:
             fail(str(e))
         except OSError as e:
-            log(f"[yellow]hub unreachable: {e}; retrying[/]")
+            log(f"hub unreachable: {e}; retrying")
             time.sleep(5)
             continue
         except KeyboardInterrupt:
@@ -421,7 +457,7 @@ def result(request_id, as_agent, do_apply, path, token) -> None:
         fail(f"{r['status']}: {r.get('error') or r.get('reason') or ''}")
     res = r["result"] or {}
     diff = ((res.get("bundle") or {}).get("diff")) or ""
-    _show_result(res.get("output", ""), diff, res.get("branch"), time.time() - started)
+    _show_result(res.get("output", ""), diff, res.get("branch"), _took(r, started))
     if diff.strip() and do_apply:
         files = apply_result(mesh.workdir(as_agent), res)
         console.print(f"[green]✓[/] applied to {len(files)} file(s) in {mesh.workdir(as_agent)}")
