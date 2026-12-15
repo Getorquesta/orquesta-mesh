@@ -124,9 +124,27 @@ def check(path: str) -> None:
 
 @cli.command()
 @click.option("--path", default=".", help="Mesh folder.")
-def graph(path: str) -> None:
+@click.option("--format", "output_format", type=click.Choice(["tree", "mermaid"]), default="tree", show_default=True)
+def graph(path: str, output_format: str) -> None:
     """Show agents and edges."""
-    _graph(project(path))
+    mesh = project(path)
+    if output_format == "mermaid":
+        _mermaid(mesh)
+    else:
+        _graph(mesh)
+
+
+def _mermaid(mesh) -> None:
+    # Keep agent names (including Mermaid keywords like "end") in labels only.
+    ids = {agent.name: f"n{i}" for i, agent in enumerate(mesh.agents)}
+    click.echo("flowchart LR")
+    for agent in mesh.agents:
+        click.echo(f'    {ids[agent.name]}["{agent.name} ({agent.engine})"]')
+    for edge in mesh.edges:
+        label = edge.kind
+        if edge.approval != "none":
+            label += f" approval={edge.approval}"
+        click.echo(f'    {ids[edge.frm]} -->|"{label}"| {ids[edge.to]}')
 
 
 def _graph(mesh) -> None:

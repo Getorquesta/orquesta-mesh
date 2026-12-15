@@ -4,7 +4,7 @@
 |---|---|
 | `orquesta-mesh create mesh <name>` | Scaffold `mesh.jsonc`, `agents/architect.jsonc`, `agents/builder.jsonc`. |
 | `orquesta-mesh check` | Validate the files, show the graph, warn about missing CLIs and folders. |
-| `orquesta-mesh graph` | Show agents and edges. |
+| `orquesta-mesh graph` | Show agents and edges as a tree (default). Use `orquesta-mesh graph --format mermaid` to paste the output into a Mermaid code block. |
 | `orquesta-mesh directory --as <agent>` | What that agent may send, per target. |
 | `orquesta-mesh kickoff --from A --to B [--encargo] [--share-diff] [--apply] "…"` | Run one request on this machine, no hub. Asks for approval when the edge needs it (`--yes` to approve). |
 | `orquesta-mesh hub [--host] [--port]` | Run the hub. |
