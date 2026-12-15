@@ -88,6 +88,10 @@ def execute(agent: Agent, workdir: Path, req: Request, *, keep_branch: bool = Tr
     if not context.is_repo(workdir):
         if req.kind == "encargo":
             raise context.ContextError(f"{agent.name}: an encargo needs a git repository at {workdir}")
+        if agent.engine == "command":
+            # A command agent has no read-only mode: the throwaway worktree is its only fence,
+            # so without one a consulta would run in the real folder.
+            raise context.ContextError(f"{agent.name}: a command agent needs a git repository at {workdir}")
         say("no git repository: answering in place, read-only")
         r = engines.run(agent, build_prompt(req, agent, incoming_applied=False), workdir, req.kind)
         return Result(req.id, r.output, Bundle(origin=agent.name))

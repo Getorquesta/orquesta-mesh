@@ -30,7 +30,9 @@ anything you don't fully trust.
 - The **worktree** keeps a request away from your checkout and your branch. It does not stop a
   CLI with edit or shell permissions from reading or writing elsewhere on the machine.
 - The **read-only modes** of consultas are the CLIs' own (`plan`, `read-only`). They are as strong
-  as each CLI makes them.
+  as each CLI makes them. A `command` agent has no read-only mode at all: its consultas are
+  fenced only by the throwaway worktree, so it refuses every request when its workdir is not a
+  git repository. Other engines answer a consulta in place there, with their read-only mode.
 - **Prompt injection** travels: content, state and diffs are written by another agent. Treat a
   request like a pull request from a colleague: an encargo edge with `approval: "none"` is
   roughly "this agent may run code here".
