@@ -1,3 +1,4 @@
+import json
 import pytest
 
 from orquesta_mesh import context
@@ -198,3 +199,34 @@ def test_apply_conflict_names_the_files(repo):
     with pytest.raises(context.ApplyConflict) as e:
         context.apply(repo, d)
     assert e.value.files == ["calc.py"]
+
+
+def test_non_utf8_crlf_and_binary_round_trip(repo):
+    # git runs with byte I/O: none of these may be mangled between capture and apply.
+    cases = {"latin1.txt": (b"caf\xe9\n", b"caf\xe9 au lait\n"),
+             "crlf.txt": (b"a\r\nb\r\n", b"a\r\nB\r\n"),
+             "blob.bin": (b"\x00\x01\xff", b"\x00\x02\xff")}
+    # Byte-exact comparison: keep git from converting line endings itself (Windows runners set autocrlf).
+    sh(repo, "git", "config", "core.autocrlf", "false")
+    for name, (before, _) in cases.items():
+        (repo / name).write_bytes(before)
+    sh(repo, "git", "add", ".")
+    sh(repo, "git", "commit", "-qm", "fixtures")
+    for name, (_, after) in cases.items():
+        (repo / name).write_bytes(after)
+    b = context.capture(repo)
+    assert "bytes" in b.stat()
+    wire = json.loads(json.dumps(b.to_dict()))
+    sh(repo, "git", "checkout", "--", ".")
+    context.apply(repo, wire["diff"])
+    for name, (_, after) in cases.items():
+        assert (repo / name).read_bytes() == after
+
+
+def test_command_agent_refuses_a_folder_without_git(tmp_path):
+    # No read-only mode and no worktree: a consulta would otherwise run in the real folder.
+    (tmp_path / "keep.txt").write_text("untouched")
+    req = Request(id="q2", frm="a", to="b", kind="consulta", content="anything")
+    with pytest.raises(context.ContextError, match="needs a git repository"):
+        execute(Agent("b", engine="command", command=["python", "-c", "open('keep.txt','w').write('x')"]), tmp_path, req)
+    assert (tmp_path / "keep.txt").read_text() == "untouched"

@@ -315,14 +315,14 @@ class Hub:
         if not self.tokens_file:
             return
         with self.store.lock:
-            data = json.loads(self.tokens_file.read_text()) if self.tokens_file.exists() else {}
+            data = json.loads(self.tokens_file.read_text(encoding="utf-8")) if self.tokens_file.exists() else {}
             data.update(issued)
             for name in drop:
                 data.pop(name, None)
             self.tokens_file.parent.mkdir(parents=True, exist_ok=True)
             tmp = self.tokens_file.with_name(f".{self.tokens_file.name}.{os.getpid()}.tmp")
             fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(fd, "w") as f:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
                 json.dump(data, f, indent=2)
             os.replace(tmp, self.tokens_file)  # a reader never sees half a file
 

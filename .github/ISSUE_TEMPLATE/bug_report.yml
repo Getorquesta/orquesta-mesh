@@ -1,0 +1,36 @@
+name: Bug report
+description: Something in orquesta-mesh doesn't work as documented
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you ran, what you expected and what you got instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Commands and, if relevant, the `mesh.jsonc` / agent files (remove any tokens).
+      render: shell
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Output of `orquesta-mesh --version`
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: OS, Python version and engine
+      placeholder: "macOS 15, Python 3.12, codex 0.x"
+  - type: textarea
+    id: logs
+    attributes:
+      label: Output or traceback
+      render: text

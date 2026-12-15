@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Questions and ideas
+    url: https://github.com/Getorquesta/orquesta-mesh/discussions
+    about: How do I…? Does it work with…? Ask in Discussions.
+  - name: Security vulnerability
+    url: https://github.com/Getorquesta/orquesta-mesh/security/advisories/new
+    about: Report it privately, not in a public issue.
