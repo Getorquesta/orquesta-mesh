@@ -28,6 +28,7 @@ who may ask whom, written in a file, with the state and the git diff travelling 
 - [Python API](#python-api)
 - [How it compares](#how-it-compares)
 - [FAQ](#faq)
+- [Contributing](#contributing)
 - [License](#license)
 
 ## Why orquesta-mesh
@@ -286,6 +287,16 @@ it if needed. Without one, the work starts from the target's own `HEAD`, the dif
 [Orquesta](https://getorquesta.com) runs the same model as a service: a dashboard,
 a hosted hub, agents on your machines or in microVMs, and Studio. This repository is the open core of
 the mesh: the format, the protocol and a reference implementation.
+
+## Contributing
+
+Contributions are welcome, and the codebase is small enough to learn in an afternoon.
+
+- Start with a [`good first issue`](https://github.com/Getorquesta/orquesta-mesh/labels/good%20first%20issue): each one names the files to touch and how to know it's done.
+- Questions, ideas and engine requests go to [Discussions](https://github.com/Getorquesta/orquesta-mesh/discussions).
+- Setup, a map of the code and how we review: [CONTRIBUTING.md](CONTRIBUTING.md).
+
+We reply to issues and pull requests within a day.
 
 ## License
 
