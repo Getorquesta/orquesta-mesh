@@ -221,3 +221,12 @@ def test_non_utf8_crlf_and_binary_round_trip(repo):
     context.apply(repo, wire["diff"])
     for name, (_, after) in cases.items():
         assert (repo / name).read_bytes() == after
+
+
+def test_command_agent_refuses_a_folder_without_git(tmp_path):
+    # No read-only mode and no worktree: a consulta would otherwise run in the real folder.
+    (tmp_path / "keep.txt").write_text("untouched")
+    req = Request(id="q2", frm="a", to="b", kind="consulta", content="anything")
+    with pytest.raises(context.ContextError, match="needs a git repository"):
+        execute(Agent("b", engine="command", command=["python", "-c", "open('keep.txt','w').write('x')"]), tmp_path, req)
+    assert (tmp_path / "keep.txt").read_text() == "untouched"
