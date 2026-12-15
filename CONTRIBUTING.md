@@ -15,7 +15,7 @@ You need Python 3.10+, git and [uv](https://docs.astral.sh/uv/).
 ```bash
 git clone https://github.com/Getorquesta/orquesta-mesh
 cd orquesta-mesh
-uv run --group dev pytest -q      # the whole suite runs in a few seconds
+uv run --group dev pytest -q      # the whole suite runs in about 15 seconds
 uv run orquesta-mesh --help       # the CLI from your checkout
 ```
 
