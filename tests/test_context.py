@@ -206,6 +206,8 @@ def test_non_utf8_crlf_and_binary_round_trip(repo):
     cases = {"latin1.txt": (b"caf\xe9\n", b"caf\xe9 au lait\n"),
              "crlf.txt": (b"a\r\nb\r\n", b"a\r\nB\r\n"),
              "blob.bin": (b"\x00\x01\xff", b"\x00\x02\xff")}
+    # Byte-exact comparison: keep git from converting line endings itself (Windows runners set autocrlf).
+    sh(repo, "git", "config", "core.autocrlf", "false")
     for name, (before, _) in cases.items():
         (repo / name).write_bytes(before)
     sh(repo, "git", "add", ".")
