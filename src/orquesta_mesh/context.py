@@ -72,7 +72,12 @@ class Bundle:
 
     def stat(self) -> str:
         files = diff_files(self.diff)
-        return f"{len(files)} file(s), {len(self.diff.encode())} bytes" if files else "no code changes"
+        return f"{len(files)} file(s), {_nbytes(self.diff)} bytes" if files else "no code changes"
+
+
+def _nbytes(text: str) -> int:
+    # A diff of a file that is not UTF-8 holds surrogate escapes (see git()).
+    return len(text.encode("utf-8", "surrogateescape"))
 
 
 def git(cwd: str | Path, *args: str, env: dict | None = None, input: str | None = None,
@@ -181,8 +186,8 @@ def capture(workdir: str | Path, state: State | None = None, origin: str = "",
         env = {"GIT_INDEX_FILE": str(idx)}
         _stage(top, env)
         diff = git(top, "diff", "--cached", "--binary", base, "--", ".", *_excludes(junk=False), env=env)
-    if len(diff.encode()) > MAX_DIFF_BYTES:
-        raise ContextError(f"diff is {len(diff.encode())} bytes, over the {MAX_DIFF_BYTES} cap")
+    if _nbytes(diff) > MAX_DIFF_BYTES:
+        raise ContextError(f"diff is {_nbytes(diff)} bytes, over the {MAX_DIFF_BYTES} cap")
     st = state or State()
     if not st.files:
         st.files = diff_files(diff)
@@ -288,9 +293,9 @@ def ignore_mesh_dir(path: str | Path) -> None:
     if not exclude.is_absolute():
         exclude = top / exclude
     exclude.parent.mkdir(parents=True, exist_ok=True)
-    text = exclude.read_text() if exclude.exists() else ""
+    text = exclude.read_text(encoding="utf-8") if exclude.exists() else ""
     if ".mesh/" not in text.splitlines():
-        exclude.write_text(text + ("" if text.endswith("\n") or not text else "\n") + ".mesh/\n")
+        exclude.write_text(text + ("" if text.endswith("\n") or not text else "\n") + ".mesh/\n", encoding="utf-8")
 
 
 _ignore_mesh_dir = ignore_mesh_dir

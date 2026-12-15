@@ -73,12 +73,13 @@ def run(agent: Agent, prompt: str, cwd: Path, kind: str, extra_env: dict | None 
             argv = argv + [prompt]  # kiro-cli has no stdin prompt mode
         try:
             p = subprocess.run(argv, cwd=str(cwd), env=env, input=None if agent.engine == "kiro" else prompt,
-                               capture_output=True, text=True, timeout=agent.timeout_s)
+                               capture_output=True, text=True, encoding="utf-8", errors="replace",
+                               timeout=agent.timeout_s)
         except subprocess.TimeoutExpired:
             raise EngineError(f"agent {agent.name}: timed out after {agent.timeout_s}s") from None
         out = p.stdout
-        if last and last.exists() and last.read_text().strip():
-            out = last.read_text()
+        if last and last.exists() and last.read_text(encoding="utf-8", errors="replace").strip():
+            out = last.read_text(encoding="utf-8", errors="replace")
         if p.returncode != 0:
             tail = (p.stderr or p.stdout).strip()[-800:]
             raise EngineError(f"agent {agent.name}: {argv[0]} exited {p.returncode}: {tail}")

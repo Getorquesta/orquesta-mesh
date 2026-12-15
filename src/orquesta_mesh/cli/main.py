@@ -56,7 +56,7 @@ def token_for(subject: str, root: Path, explicit: str | None) -> str:
         return os.environ["MESH_TOKEN"]
     f = root / ".mesh" / "tokens.json"
     if f.exists():
-        t = json.loads(f.read_text()).get(subject)
+        t = json.loads(f.read_text(encoding="utf-8")).get(subject)
         if t:
             return t
     fail(f"no token for {subject!r}", "set MESH_TOKEN, or run the hub in this folder so .mesh/tokens.json exists")
@@ -91,7 +91,7 @@ def create_mesh(name: str) -> None:
         rel = f.relative_to(src)
         out = dest / (".gitignore" if rel.name == "gitignore" else rel)
         out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(f.read_text().replace("{{name}}", slug))
+        out.write_text(f.read_text(encoding="utf-8").replace("{{name}}", slug), encoding="utf-8")
     tree = Tree(f"[bold]{slug}/[/]")
     tree.add("mesh.jsonc        [dim]who may ask whom[/]")
     ag = tree.add("agents/")
@@ -237,13 +237,18 @@ def _took(r: dict, started: float) -> float:
         return time.time() - started
 
 
+def _printable(text: str) -> str:
+    # Lines of a non-UTF-8 file arrive as surrogate escapes; show them as U+FFFD.
+    return text.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+
+
 def _show_result(output: str, diff: str, branch: str | None, secs: float) -> None:
     body = Markdown(output) if output.strip() else "[dim](no text)[/]"
     panel(body, f"✅ Result  [dim]{_dur(secs)}[/]", "green")
     if diff.strip():
         files = context.diff_files(diff)
         head = escape(f"{len(files)} file(s): " + ", ".join(files[:12])) + (f"  [dim]branch {branch}[/]" if branch else "")
-        console.print(Panel(Syntax(diff[:12000], "diff", theme="ansi_dark", word_wrap=True),
+        console.print(Panel(Syntax(_printable(diff[:12000]), "diff", theme="ansi_dark", word_wrap=True),
                             title=f"[bold green]📦 Diff[/]  [dim]{head}[/]", border_style="green"))
 
 
@@ -287,7 +292,7 @@ def plan(path, token) -> None:
         fail(str(e))
     _print_plan(out)
     Path(path, ".mesh").mkdir(exist_ok=True)
-    Path(path, ".mesh", "last-plan").write_text(out["plan_id"])
+    Path(path, ".mesh", "last-plan").write_text(out["plan_id"], encoding="utf-8")
 
 
 def _print_plan(out: dict) -> None:
@@ -310,7 +315,7 @@ def _print_plan(out: dict) -> None:
 @click.option("--yes", is_flag=True, help="Confirm risky changes (unattended encargo, enforce not on).")
 def apply(path, token, plan_id, yes) -> None:
     """Apply the last plan to the hub."""
-    pid = plan_id or (Path(path, ".mesh", "last-plan").read_text().strip() if Path(path, ".mesh", "last-plan").exists() else None)
+    pid = plan_id or (Path(path, ".mesh", "last-plan").read_text(encoding="utf-8").strip() if Path(path, ".mesh", "last-plan").exists() else None)
     if not pid:
         fail("no plan", "run `orquesta-mesh plan` first")
     c = _owner(path, token)
