@@ -80,13 +80,19 @@ def git(cwd: str | Path, *args: str, env: dict | None = None, input: str | None 
     full_env = {**os.environ, **(env or {})}
     full_env.setdefault("GIT_TERMINAL_PROMPT", "0")
     try:
-        p = subprocess.run(["git", *args], cwd=str(cwd), env=full_env, input=input,
-                           capture_output=True, text=True, timeout=timeout)
+        # Bytes, not text=True: text mode translates newlines on Windows (CRLF read
+        # as LF, LF written as CRLF), which corrupts a diff on its way back into
+        # `git apply`. surrogateescape round-trips files that are not UTF-8.
+        p = subprocess.run(["git", *args], cwd=str(cwd), env=full_env,
+                           input=None if input is None else input.encode("utf-8", "surrogateescape"),
+                           capture_output=True, timeout=timeout)
     except subprocess.TimeoutExpired as e:
         raise ContextError(f"git {args[0]} timed out after {timeout:.0f}s") from e
+    out = p.stdout.decode("utf-8", "surrogateescape")
     if check and p.returncode != 0:
-        raise ContextError(f"git {' '.join(args)}: {p.stderr.strip() or p.stdout.strip()}")
-    return p.stdout
+        err = p.stderr.decode("utf-8", "replace").strip()
+        raise ContextError(f"git {' '.join(args)}: {err or out.strip()}")
+    return out
 
 
 def is_repo(path: str | Path) -> bool:
