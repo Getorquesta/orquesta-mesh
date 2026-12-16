@@ -113,8 +113,14 @@ def check(path: str) -> None:
         exe = {"claude": "claude", "codex": "codex", "gemini": "gemini", "kiro": "kiro-cli"}.get(a.engine)
         if exe and not shutil.which(exe):
             missing.append(f"{a.name}: `{exe}` not on PATH")
-        if not mesh.workdir(a.name).exists():
-            missing.append(f"{a.name}: workdir {mesh.workdir(a.name)} does not exist")
+        workdir = mesh.workdir(a.name)
+        if not workdir.exists():
+            missing.append(f"{a.name}: workdir {workdir} does not exist")
+        elif not context.is_repo(workdir):
+            # What runtime.execute does with no repository to open a worktree in.
+            effect = ("every request will be refused" if a.engine == "command"
+                      else "encargos will be refused and consultas answered in place")
+            missing.append(f"{a.name}: workdir {workdir} is not in a git repository: {effect}")
     _graph(mesh)
     if missing:
         panel("\n".join(f"[yellow]•[/] {escape(m)}" for m in missing), "⚠ Warnings", "yellow")
