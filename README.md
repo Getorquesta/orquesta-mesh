@@ -296,6 +296,8 @@ Contributions are welcome, and the codebase is small enough to learn in an after
 - Questions, ideas and engine requests go to [Discussions](https://github.com/Getorquesta/orquesta-mesh/discussions).
 - Setup, a map of the code and how we review: [CONTRIBUTING.md](CONTRIBUTING.md).
 
+**Contributor rewards.** The first 10 contributors with an approved, meaningful merged pull request each receive 5% of the shares in our reward pool on Base, and can claim 5% of what we distribute through it in USDC. Deposits are discretionary: amounts and dates are not guaranteed. [How it works](CONTRIBUTING.md#contributor-rewards).
+
 We reply to issues and pull requests within a day.
 
 ## License

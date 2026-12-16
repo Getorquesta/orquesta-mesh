@@ -50,6 +50,18 @@ Style: follow the code around you. Type hints on new functions, no new runtime d
 
 We aim to reply to every issue and pull request within 24 hours (weekdays) and to merge small, tested changes quickly, polishing afterwards if needed. If you've heard nothing in two days, ping the thread.
 
+## Contributor rewards
+
+We share rewards with contributors through a [DOB Protocol](https://home.dobprotocol.com) pool on Base.
+
+- **Who:** the first 10 contributors with an approved, meaningful merged pull request. Contributors merged before this program started count towards the 10. Maintainers decide what is meaningful; a pull request opened only to collect the reward (typo-only edits, reformatting, generated filler) doesn't qualify.
+- **What:** 50,000 of the pool's 1,000,000 shares (5%), once per person, however many pull requests you land.
+- **How to receive it:** after your pull request is merged, comment your Base address on it from the GitHub account that opened it. Use a wallet you control, not an exchange deposit address: you claim from that same wallet. Share transfers can't be undone, so check the address. A GitHub comment is public and links your account to that address; use a fresh one if you'd rather keep them apart.
+- **How it pays:** when we deposit USDC and open a round, each holder can claim their percentage of it, after a 0.5% platform fee. Only shares held when the round opens count. You need a little ETH on Base for gas, and have one year to claim.
+- **No guarantees:** deposits are discretionary, and amounts and dates are not promised. This is a thank-you, not a salary, an investment or a share in the project.
+
+The pool contract is [`0x78774C808eFf74DaD02a5E5Dd3De697D78Fd9057`](https://basescan.org/address/0x78774C808eFf74DaD02a5E5Dd3De697D78Fd9057). Its [page on DOB](https://home.dobprotocol.com/pool/0x78774C808eFf74DaD02a5E5Dd3De697D78Fd9057) is private: it opens once you hold shares and connect your wallet. We will never ask for your seed phrase or private key, or for a payment.
+
 ## Security
 
 Please don't open a public issue for a vulnerability. See [SECURITY.md](SECURITY.md).
