@@ -60,7 +60,7 @@ We share rewards with contributors through a [DOB Protocol](https://home.dobprot
 - **How it pays:** when we deposit USDC and open a round, each holder can claim their percentage of it, after a 0.5% platform fee. Only shares held when the round opens count. You need a little ETH on Base for gas, and have one year to claim.
 - **No guarantees:** deposits are discretionary, and amounts and dates are not promised. This is a thank-you, not a salary, an investment or a share in the project.
 
-The pool contract is [`0x78774C808eFf74DaD02a5E5Dd3De697D78Fd9057`](https://basescan.org/address/0x78774C808eFf74DaD02a5E5Dd3De697D78Fd9057). Its [page on DOB](https://home.dobprotocol.com/pool/0x78774C808eFf74DaD02a5E5Dd3De697D78Fd9057) is private: it opens once you hold shares and connect your wallet. We will never ask for your seed phrase or private key, or for a payment.
+The pool contract is [`0x78774C808eFf74DaD02a5E5Dd3De697D78Fd9057`](https://basescan.org/address/0x78774C808eFf74DaD02a5E5Dd3De697D78Fd9057). Its [page on DOB](https://home.dobprotocol.com/pool/0x78774C808eFf74DaD02a5E5Dd3De697D78Fd9057) has the project information. We will never ask for your seed phrase or private key, or for a payment.
 
 ## Security
 
