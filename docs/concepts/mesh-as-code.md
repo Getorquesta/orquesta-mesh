@@ -28,4 +28,4 @@ orquesta-mesh apply          # applies the last plan made in this folder
 - Only the owner token can plan and apply. Agents cannot change the mesh.
 
 `orquesta-mesh check` validates the files locally, shows the graph and warns about engines
-not on `PATH` and missing folders. Run it in CI.
+not on `PATH`, missing folders and folders that are not in a git repository. Run it in CI.
