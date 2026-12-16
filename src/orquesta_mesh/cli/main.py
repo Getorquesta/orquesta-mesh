@@ -575,9 +575,13 @@ def _decide(rid, path, token, note, ok) -> None:
 @click.option("--path", default=".")
 @click.option("--token", default=None)
 @click.option("--status", default=None)
-def requests(path, token, status) -> None:
+@click.option("--json", "json_output", is_flag=True, help="Print the requests as JSON instead of a table.")
+def requests(path, token, status, json_output) -> None:
     """List requests on the hub."""
     _, out = _owner(path, token).call("GET", "/v1/requests" + (f"?status={status}" if status else ""))
+    if json_output:
+        click.echo(json.dumps(out["requests"], indent=2))
+        return
     t = Table(border_style=ACCENT)
     for col in ("id", "from", "to", "kind", "status", "reason"):
         t.add_column(col)
@@ -590,9 +594,13 @@ def requests(path, token, status) -> None:
 @click.option("--path", default=".")
 @click.option("--token", default=None)
 @click.option("--limit", default=30)
-def audit(path, token, limit) -> None:
+@click.option("--json", "json_output", is_flag=True, help="Print the audit entries as JSON instead of a table.")
+def audit(path, token, limit, json_output) -> None:
     """Show the hub's audit log."""
     _, out = _owner(path, token).call("GET", f"/v1/audit?limit={limit}")
+    if json_output:
+        click.echo(json.dumps(out["audit"], indent=2))
+        return
     t = Table(border_style=ACCENT)
     for col in ("at", "actor", "action", "detail"):
         t.add_column(col)
@@ -605,13 +613,18 @@ def audit(path, token, limit) -> None:
 @cli.command()
 @click.option("--path", default=".")
 @click.option("--as", "as_agent", required=True)
-def directory(path, as_agent) -> None:
+@click.option("--json", "json_output", is_flag=True, help="Print the directory as JSON instead of a table.")
+def directory(path, as_agent, json_output) -> None:
     """What AGENT may ask, per target (from the local mesh file)."""
     mesh = project(path)
+    entries = policy.directory(mesh, as_agent)
+    if json_output:
+        click.echo(json.dumps(entries, indent=2))
+        return
     t = Table(border_style=ACCENT)
     for col in ("agent", "engine", "offers", "you may send"):
         t.add_column(col)
-    for p in policy.directory(mesh, as_agent):
+    for p in entries:
         routes = ", ".join(f"{r['kind']}" + (f" ({r['approval']} approves)" if r["approval"] != "none" else "")
                            for r in p["allowed"]) or "[dim]nothing[/]"
         t.add_row(p["name"], p["engine"], ", ".join(p["offers"]), routes)
