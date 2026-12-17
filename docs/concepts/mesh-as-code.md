@@ -29,3 +29,13 @@ orquesta-mesh apply          # applies the last plan made in this folder
 
 `orquesta-mesh check` validates the files locally, shows the graph and warns about engines
 not on `PATH`, missing folders and folders that are not in a git repository. Run it in CI.
+
+## Editor validation
+
+New meshes include a `$schema` reference for JSON Schema-aware editors. The
+[schema](../../schema/mesh.schema.json) describes the supported JSONC fields,
+including inline agents, engines, edge kinds, approval and rate limits. It
+validates documented types; the loader is permissive about some extra fields.
+Cross-file references, duplicate names or edges, and self-edges are checked by
+`orquesta-mesh check`, not by the schema. The schema does not replace runtime
+policy checks. Schema validation uses a development dependency only.
