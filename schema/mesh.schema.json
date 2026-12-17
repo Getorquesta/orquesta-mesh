@@ -1,0 +1,193 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/Getorquesta/orquesta-mesh/main/schema/mesh.schema.json",
+  "title": "Orquesta Mesh project",
+  "description": "Editor validation of documented mesh.jsonc fields. The runtime additionally checks agents loaded from files, unique names, edge endpoints and duplicate edges.",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "enforce": {
+      "enum": [
+        "on",
+        "shadow",
+        "off"
+      ],
+      "default": "on"
+    },
+    "agents": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/agent"
+      }
+    },
+    "edges": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/edge"
+      }
+    }
+  },
+  "additionalProperties": true,
+  "$defs": {
+    "agent": {
+      "type": "object",
+      "required": [
+        "name"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{0,47}$",
+          "not": {
+            "enum": [
+              "owner",
+              "hub"
+            ]
+          }
+        },
+        "engine": {
+          "enum": [
+            "claude",
+            "codex",
+            "gemini",
+            "kiro",
+            "command"
+          ],
+          "default": "claude"
+        },
+        "workdir": {
+          "type": "string",
+          "default": "."
+        },
+        "description": {
+          "type": "string"
+        },
+        "offers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "command": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "timeout_s": {
+          "type": "integer",
+          "default": 1800
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "engine"
+            ],
+            "properties": {
+              "engine": {
+                "const": "command"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "command"
+            ],
+            "properties": {
+              "command": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "edge": {
+      "type": "object",
+      "required": [
+        "from",
+        "to"
+      ],
+      "additionalProperties": true,
+      "properties": {
+        "from": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{0,47}$",
+          "not": {
+            "enum": [
+              "owner",
+              "hub"
+            ]
+          }
+        },
+        "to": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{0,47}$",
+          "not": {
+            "enum": [
+              "owner",
+              "hub"
+            ]
+          }
+        },
+        "kind": {
+          "enum": [
+            "consulta",
+            "encargo"
+          ],
+          "default": "consulta"
+        },
+        "capabilities": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "approval": {
+          "enum": [
+            "none",
+            "owner",
+            "target",
+            null
+          ],
+          "description": "Defaults to none for consulta and owner for encargo."
+        },
+        "per_hour": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "share_diff": {
+          "type": "boolean",
+          "default": true
+        }
+      }
+    }
+  }
+}
