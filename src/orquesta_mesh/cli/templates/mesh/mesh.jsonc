@@ -3,6 +3,7 @@
 //   consulta = a question, answered read-only in a throwaway worktree
 //   encargo  = a work order, done on its own branch, returned as a git diff
 {
+  "$schema": "https://raw.githubusercontent.com/Getorquesta/orquesta-mesh/main/schema/mesh.schema.json",
   "name": "{{name}}",
   "enforce": "on", // on | shadow (log what would be denied) | off
 
