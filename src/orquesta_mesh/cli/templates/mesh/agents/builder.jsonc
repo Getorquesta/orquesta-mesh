@@ -1,4 +1,5 @@
 {
+  "$schema": "https://raw.githubusercontent.com/Getorquesta/orquesta-mesh/main/schema/agent.schema.json",
   "engine": "codex",
   "workdir": "..",
   "description": "Implements and tests what the architect specifies.",

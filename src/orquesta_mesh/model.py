@@ -165,11 +165,12 @@ def edge_from_dict(d: dict[str, Any]) -> Edge:
 
 
 def agent_from_dict(d: dict[str, Any], name: str | None = None) -> Agent:
-    allowed = {"name", "engine", "workdir", "description", "offers", "model", "command", "timeout_s"}
+    allowed = {"$schema", "name", "engine", "workdir", "description", "offers", "model", "command", "timeout_s"}
     extra = set(d) - allowed
     if extra:
         raise MeshConfigError(f"agent {name or d.get('name')}: unknown keys {', '.join(sorted(extra))}")
     data = dict(d)
+    data.pop("$schema", None)
     if name:
         data.setdefault("name", name)
     return Agent(**data)

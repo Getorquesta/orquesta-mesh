@@ -133,7 +133,7 @@
         "from",
         "to"
       ],
-      "additionalProperties": true,
+      "additionalProperties": false,
       "properties": {
         "from": {
           "type": "string",
