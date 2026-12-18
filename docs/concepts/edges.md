@@ -17,6 +17,9 @@ request: the mesh is **deny by default**.
 | `per_hour` | unlimited | Requests per rolling hour on this edge; over it the hub answers 429. |
 | `share_diff` | `true` | `false` refuses requests carrying a diff on this edge. |
 
+Any other key is an error, so a misspelled `per_hour` or `approval` fails `check` instead of
+leaving the edge without that limit.
+
 ## Consulta and encargo
 
 |  | consulta | encargo |

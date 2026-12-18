@@ -155,7 +155,15 @@ def edge_to_dict(e: Edge) -> dict[str, Any]:
     return d
 
 
+EDGE_KEYS = {"from", "to", "kind", "capabilities", "approval", "per_hour", "share_diff"}
+
+
 def edge_from_dict(d: dict[str, Any]) -> Edge:
+    # A misspelled policy key ("perhour", "aproval") would otherwise be dropped
+    # silently and the edge would run without that limit.
+    extra = set(d) - EDGE_KEYS
+    if extra:
+        raise MeshConfigError(f"edge {d.get('from')}->{d.get('to')}: unknown keys {', '.join(sorted(extra))}")
     try:
         return Edge(frm=d["from"], to=d["to"], kind=d.get("kind", "consulta"),
                     capabilities=list(d.get("capabilities", [])), approval=d.get("approval"),
