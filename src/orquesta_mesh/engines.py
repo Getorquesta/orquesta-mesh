@@ -77,6 +77,8 @@ def run(agent: Agent, prompt: str, cwd: Path, kind: str, extra_env: dict | None 
                                timeout=agent.timeout_s)
         except subprocess.TimeoutExpired:
             raise EngineError(f"agent {agent.name}: timed out after {agent.timeout_s}s") from None
+        except OSError as exc:
+            raise EngineError(f"agent {agent.name}: could not start `{argv[0]}`: {exc}") from None
         out = p.stdout
         if last and last.exists() and last.read_text(encoding="utf-8", errors="replace").strip():
             out = last.read_text(encoding="utf-8", errors="replace")
