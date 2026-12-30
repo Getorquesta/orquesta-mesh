@@ -353,3 +353,32 @@ def test_a_recreated_agent_starts_without_organization(hub, fake_agent):
     _apply(owner, Mesh(agents=[Agent("architect")], edges=[]))
     _apply(owner, the_mesh(fake_agent))
     assert owner.call("GET", "/v1/orgs")[1]["orgs"][0]["agents"] == []
+
+
+def test_agents_read_only_their_own_details(hub, fake_agent):
+    url, tokens, _ = hub
+    mesh = the_mesh(fake_agent)
+    mesh.agents[1].workdir = "/srv/builder"
+    _apply(Client(url, tokens()["owner"]), mesh)
+
+    def agents(token):
+        return {a["name"]: a for a in Client(url, token).call("GET", "/v1/mesh")[1]["agents"]}
+
+    full = agents(tokens()["owner"])
+    assert full["builder"]["command"] == fake_agent and "workdir" in full["builder"]
+    mine = agents(tokens()["architect"])
+    assert mine["architect"] == full["architect"]
+    assert not {"workdir", "command"} & mine["builder"].keys()
+    # Everything else an agent needs to pick a peer is still there.
+    hidden = {k: v for k, v in full["builder"].items() if k not in ("workdir", "command")}
+    assert mine["builder"] == hidden
+    whole, seen = (Client(url, t).call("GET", "/v1/mesh")[1] for t in (tokens()["owner"], tokens()["architect"]))
+    assert (seen["edges"], seen["digest"]) == (whole["edges"], whole["digest"])
+
+    me = Client(url, tokens()["architect"])
+    assert me.call("GET", "/v1/directory")[1]["agent"] == "architect"
+    assert me.call("GET", "/v1/directory?agent=architect")[1]["agent"] == "architect"
+    with pytest.raises(HubError) as e:
+        me.call("GET", "/v1/directory?agent=builder")
+    assert e.value.status == 403
+    assert Client(url, tokens()["owner"]).call("GET", "/v1/directory?agent=builder")[1]["agent"] == "builder"

@@ -44,13 +44,16 @@ keys and no whitespace (`json.dumps(mesh, sort_keys=True, separators=(",", ":"))
 
 ## Endpoints
 
+`GET /v1/mesh` always answers with the digest of the full mesh. An agent sees the other agents
+without `workdir` and `command`, so it can compare digests but not recompute one from that answer.
+
 | Method and path | Who | Body / query | Answer |
 |---|---|---|---|
 | `GET /health` | anyone | | `{status, version}` |
-| `GET /v1/mesh` | any token | | live mesh + `digest` |
+| `GET /v1/mesh` | any token | | live mesh + `digest`; agents don't see the others' `workdir` and `command` |
 | `POST /v1/mesh/plan` | owner | `{mesh}` | `{plan_id, base, target, empty, changes[], risky[]}`; 400 `invalid_mesh` |
 | `POST /v1/mesh/apply` | owner | `{plan_id, confirm?}` | `{applied, digest, new_agent_tokens[]}`; 404 `unknown_plan`, 409 `stale_plan`, 412 `confirm_required` |
-| `GET /v1/directory?agent=` | any token | | `{agent, peers[{name, engine, description, offers, allowed[]}]}` |
+| `GET /v1/directory?agent=` | any token; only the owner may name another agent | | `{agent, peers[{name, engine, description, offers, allowed[]}]}` |
 | `POST /v1/requests` | agent | `{to, kind, content, capability?, bundle?}` | 202 `{id, status, approval}`; 400 unknown `kind` or malformed bundle `base`; 403 `no_edge`/`capability`/`share_diff_disabled`, 404 `unknown_agent`, 429 `rate_limited` |
 | `GET /v1/requests?status=` | any token | | `{requests[]}`, without bundle and result; agents see only their own |
 | `GET /v1/requests/{id}` | owner, sender, target | | request; 404 for anyone else |

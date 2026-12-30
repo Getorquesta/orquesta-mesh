@@ -248,9 +248,17 @@ class Hub:
         return 200, {"agents": agents, "now": now}
 
     # Every method returns (status, body).
-    def export(self) -> tuple[int, dict]:
+    def export(self, who: str) -> tuple[int, dict]:
         live = self.store.live_mesh()
-        return 200, {**live.to_dict(), "digest": live.digest()}
+        mesh = live.to_dict()
+        if who != "owner":
+            # Where and how the others run is between them and the owner. The digest
+            # below stays the live one, so agents can still tell when the mesh changes.
+            for a in mesh["agents"]:
+                if a["name"] != who:
+                    a.pop("workdir", None)
+                    a.pop("command", None)
+        return 200, {**mesh, "digest": live.digest()}
 
     def plan(self, actor: str, wanted: dict) -> tuple[int, dict]:
         try:
@@ -703,13 +711,14 @@ def make_handler(hub: Hub):
             if m == "GET" and p == ["presence"]:
                 return hub.presence() if owner else (403, {"error": "owner_only"})
             if m == "GET" and p == ["mesh"]:
-                return hub.export()
+                return hub.export(who)
             if m == "POST" and p == ["mesh", "plan"]:
                 return hub.plan(who, body.get("mesh") or {}) if owner else (403, {"error": "owner_only"})
             if m == "POST" and p == ["mesh", "apply"]:
                 return hub.apply(who, body.get("plan_id", ""), bool(body.get("confirm"))) if owner else (403, {"error": "owner_only"})
             if m == "GET" and p == ["directory"]:
-                return hub.directory(qs.get("agent", who))
+                agent = qs.get("agent", who)
+                return hub.directory(agent) if owner or agent == who else (403, {"error": "owner_only"})
             if m == "GET" and p == ["audit"]:
                 return (200, {"audit": hub.store.audit_log(int(qs.get("limit", 100)))}) if owner else (403, {"error": "owner_only"})
             if m == "POST" and p == ["requests"]:
