@@ -264,3 +264,92 @@ def test_cancel_while_running_does_not_kill_the_worker(hub, fake_agent, repo):
     assert work_once(CancelOnClaim(url, tokens()["builder"]), agent, repo, wait=0, log=logs.append) == rid
     assert any("not taken" in m for m in logs)
     assert owner.get(rid)["status"] == "cancelled"
+
+
+@pytest.mark.parametrize("enforce", ["on", "shadow", "off"])
+def test_unknown_kind_is_refused(hub, fake_agent, enforce):
+    url, tokens, h = hub
+    m = the_mesh(fake_agent)
+    m.enforce = enforce
+    _apply(Client(url, tokens()["owner"]), m)
+    with pytest.raises(HubError) as e:
+        Client(url, tokens()["architect"]).call("POST", "/v1/requests", {"to": "builder", "kind": "Encargo", "content": "x"})
+    assert e.value.status == 400
+    assert h.store.db.execute("SELECT COUNT(*) FROM requests").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("length", ["-1", "abc"])
+def test_bad_content_length_is_answered(hub, length):
+    import socket
+    from urllib.parse import urlparse
+
+    url, tokens, _ = hub
+    u = urlparse(url)
+    with socket.create_connection((u.hostname, u.port), timeout=5) as s:
+        s.sendall(f"POST /v1/requests HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {tokens()['owner']}\r\n"
+                  f"Content-Length: {length}\r\n\r\n".encode())
+        assert b" 400 " in s.recv(4096).split(b"\r\n")[0]
+
+
+@pytest.mark.parametrize("base", ["--detach", "-h", "main", "abc", "0" * 40 + "\n"])
+def test_bundle_base_must_be_a_sha(hub, fake_agent, base):
+    url, tokens, _ = hub
+    _apply(Client(url, tokens()["owner"]), the_mesh(fake_agent))
+    with pytest.raises(HubError) as e:
+        Client(url, tokens()["architect"]).call(
+            "POST", "/v1/requests", {"to": "builder", "kind": "encargo", "content": "x", "bundle": {"base": base, "diff": ""}})
+    assert e.value.status == 400
+
+
+def test_audit_is_bounded(hub, fake_agent):
+    from orquesta_mesh.hub import MAX_AUDIT
+
+    url, tokens, h = hub
+    owner = Client(url, tokens()["owner"])
+    _apply(owner, the_mesh(fake_agent))
+    for _ in range(MAX_AUDIT + 5):
+        h.store.audit("owner", "noise")
+    h.store.db.commit()
+    assert len(owner.call("GET", "/v1/audit?limit=-1")[1]["audit"]) == 1
+    assert len(owner.call("GET", "/v1/audit?limit=999999")[1]["audit"]) == MAX_AUDIT
+    rid = Client(url, tokens()["architect"]).ask("builder", "x", "encargo")["id"]
+    owner.call("POST", f"/v1/requests/{rid}/deny", {"note": "n" * 10_000})
+    last = owner.call("GET", "/v1/audit?limit=1")[1]["audit"][0]
+    assert last["action"] == "request.rejected" and len(last["detail"]["note"]) == 500
+
+
+def test_concurrent_calls_share_the_connection(hub, fake_agent):
+    from concurrent.futures import ThreadPoolExecutor
+
+    url, tokens, _ = hub
+    _apply(Client(url, tokens()["owner"]), the_mesh(fake_agent))
+    c = Client(url, tokens()["architect"])
+    with ThreadPoolExecutor(16) as pool:
+        assert {s for s, _ in pool.map(lambda _: c.call("GET", "/v1/requests"), range(300))} == {200}
+
+
+def test_progress_only_while_running(hub, fake_agent):
+    url, tokens, h = hub
+    owner = Client(url, tokens()["owner"])
+    _apply(owner, the_mesh(fake_agent))
+    architect, builder = Client(url, tokens()["architect"]), Client(url, tokens()["builder"])
+    rid = architect.ask("builder", "x", "encargo")["id"]
+    owner.call("POST", f"/v1/requests/{rid}/approve", {})
+    builder.call("GET", "/v1/inbox?wait=0")
+    builder.call("POST", f"/v1/requests/{rid}/progress", {"note": "working"})
+    builder.call("POST", f"/v1/requests/{rid}/result", {"error": "no"})
+    with pytest.raises(HubError) as e:
+        builder.call("POST", f"/v1/requests/{rid}/progress", {"note": "late"})
+    assert e.value.status == 409
+    assert [n["note"] for n in h.store.request(rid)["progress"]] == ["working"]
+
+
+def test_a_recreated_agent_starts_without_organization(hub, fake_agent):
+    url, tokens, _ = hub
+    owner = Client(url, tokens()["owner"])
+    _apply(owner, the_mesh(fake_agent))
+    owner.call("POST", "/v1/orgs", {"name": "Core", "agents": ["builder"]})
+    assert owner.call("GET", "/v1/orgs")[1]["orgs"][0]["agents"] == ["builder"]
+    _apply(owner, Mesh(agents=[Agent("architect")], edges=[]))
+    _apply(owner, the_mesh(fake_agent))
+    assert owner.call("GET", "/v1/orgs")[1]["orgs"][0]["agents"] == []

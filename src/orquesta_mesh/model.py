@@ -22,6 +22,7 @@ from typing import Any, Literal
 from . import jsonc
 
 Kind = Literal["consulta", "encargo"]
+KINDS = ("consulta", "encargo")
 Approval = Literal["none", "owner", "target"]
 Enforce = Literal["on", "shadow", "off"]
 
@@ -72,7 +73,7 @@ class Edge:
     share_diff: bool = True
 
     def __post_init__(self) -> None:
-        if self.kind not in ("consulta", "encargo"):
+        if self.kind not in KINDS:
             raise MeshConfigError(f"edge {self.frm}->{self.to}: kind must be consulta or encargo")
         if self.frm == self.to:
             raise MeshConfigError(f"edge {self.frm}->{self.to}: an agent cannot have an edge to itself")

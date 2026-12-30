@@ -51,16 +51,16 @@ keys and no whitespace (`json.dumps(mesh, sort_keys=True, separators=(",", ":"))
 | `POST /v1/mesh/plan` | owner | `{mesh}` | `{plan_id, base, target, empty, changes[], risky[]}`; 400 `invalid_mesh` |
 | `POST /v1/mesh/apply` | owner | `{plan_id, confirm?}` | `{applied, digest, new_agent_tokens[]}`; 404 `unknown_plan`, 409 `stale_plan`, 412 `confirm_required` |
 | `GET /v1/directory?agent=` | any token | | `{agent, peers[{name, engine, description, offers, allowed[]}]}` |
-| `POST /v1/requests` | agent | `{to, kind, content, capability?, bundle?}` | 202 `{id, status, approval}`; 403 `no_edge`/`capability`/`share_diff_disabled`, 404 `unknown_agent`, 429 `rate_limited` |
+| `POST /v1/requests` | agent | `{to, kind, content, capability?, bundle?}` | 202 `{id, status, approval}`; 400 unknown `kind` or malformed bundle `base`; 403 `no_edge`/`capability`/`share_diff_disabled`, 404 `unknown_agent`, 429 `rate_limited` |
 | `GET /v1/requests?status=` | any token | | `{requests[]}`, without bundle and result; agents see only their own |
 | `GET /v1/requests/{id}` | owner, sender, target | | request; 404 for anyone else |
 | `POST /v1/requests/{id}/approve` | owner; target if `approval=target` | `{note?}` | `{id, status:"queued"}`; 409 `not_pending` |
 | `POST /v1/requests/{id}/deny` | same | `{note?}` | `{id, status:"denied"}` |
 | `POST /v1/requests/{id}/cancel` | owner, sender | | `{id, status:"cancelled"}` |
 | `GET /v1/inbox?wait=<s>` | agent | long-poll, max 30 s | 200 the claimed request (now `running`), or 204 |
-| `POST /v1/requests/{id}/progress` | target | `{note}` | `{ok}` |
+| `POST /v1/requests/{id}/progress` | target | `{note}` | `{ok}`; 409 `not_running` |
 | `POST /v1/requests/{id}/result` | target | `{result}` or `{error}` | `{id, status}`; 409 `not_running` |
-| `GET /v1/audit?limit=` | owner | | `{audit[{at, actor, action, detail}]}` |
+| `GET /v1/audit?limit=` | owner | max 1000 | `{audit[{at, actor, action, detail}]}` |
 
 ## Policy
 

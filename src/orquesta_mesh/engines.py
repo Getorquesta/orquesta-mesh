@@ -13,7 +13,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from .model import Agent
+from .model import KINDS, Agent
 
 
 class EngineError(RuntimeError):
@@ -29,6 +29,8 @@ class RunResult:
 
 def build_argv(agent: Agent, kind: str, cwd: Path, last_message_file: Path | None = None) -> list[str]:
     """argv for one run. The prompt always goes on stdin (no argv length limits, nothing in `ps`)."""
+    if kind not in KINDS:
+        raise EngineError(f"unknown request kind {kind!r}")
     read_only = kind == "consulta"
     e = agent.engine
     if e == "claude":
@@ -69,12 +71,9 @@ def run(agent: Agent, prompt: str, cwd: Path, kind: str, extra_env: dict | None 
         env = {**os.environ, "MESH_AGENT": agent.name, "MESH_KIND": kind, **(extra_env or {})}
         if agent.engine == "gemini":
             env.setdefault("GEMINI_CLI_TRUST_WORKSPACE", "true")
-        if agent.engine == "kiro":
-            argv = argv + [prompt]  # kiro-cli has no stdin prompt mode
         try:
-            p = subprocess.run(argv, cwd=str(cwd), env=env, input=None if agent.engine == "kiro" else prompt,
-                               capture_output=True, text=True, encoding="utf-8", errors="replace",
-                               timeout=agent.timeout_s)
+            p = subprocess.run(argv, cwd=str(cwd), env=env, input=prompt, capture_output=True, text=True,
+                               encoding="utf-8", errors="replace", timeout=agent.timeout_s)
         except subprocess.TimeoutExpired:
             raise EngineError(f"agent {agent.name}: timed out after {agent.timeout_s}s") from None
         out = p.stdout

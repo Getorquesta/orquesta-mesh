@@ -13,6 +13,7 @@ Capturing never touches the real index: it stages into a throwaway
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -21,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 MAX_DIFF_BYTES = 2_000_000
+SHA_RE = re.compile(r"^[0-9a-fA-F]{7,64}\Z")
 # Never ship these, whatever the requester has lying around.
 SECRET_GLOBS = (".env", ".env.*", "*.pem", "*.key", "id_rsa*", "id_ed25519*", ".npmrc", ".netrc")
 # Build output and caches: noise in a diff even when a repo forgot to ignore them.
@@ -115,8 +117,9 @@ def head(path: str | Path) -> str | None:
 
 
 def has_commit(path: str | Path, sha: str) -> bool:
-    return bool(sha) and subprocess.run(["git", "cat-file", "-e", f"{sha}^{{commit}}"], cwd=str(path),
-                                        capture_output=True).returncode == 0
+    return bool(sha and SHA_RE.match(sha)) and subprocess.run(
+        ["git", "cat-file", "-e", f"{sha}^{{commit}}"], cwd=str(path),
+        capture_output=True).returncode == 0
 
 
 def diff_files(diff: str) -> list[str]:
@@ -194,30 +197,65 @@ def capture(workdir: str | Path, state: State | None = None, origin: str = "",
     return Bundle(state=st, base=base, diff=diff, origin=origin)
 
 
+def _escaping_links(top: Path, diff: str) -> list[str]:
+    """Paths the diff touched that are now symlinks leading out of the repository (or into its .git)."""
+    # git's own parser names the files: "<added>\\t<deleted>\\t<path>", NUL separated.
+    stat = git(top, "apply", "--numstat", "-z", "-", input=diff)
+    root = Path(os.path.realpath(top))
+    out = []
+    for rec in stat.split("\0"):
+        path = rec.split("\t", 2)[-1]
+        if not path or not (top / path).is_symlink():
+            continue
+        target = Path(os.path.realpath(top / path))
+        if root not in (target, *target.parents) or target.relative_to(root).parts[:1] == (".git",):
+            out.append(path)
+    return out
+
+
+def _refuse_escaping_links(top: Path, diff: str, *, undo: bool) -> None:
+    bad = _escaping_links(top, diff)
+    if not bad:
+        return
+    try:
+        if not undo:
+            raise ContextError("merged, so it cannot be reversed as a whole")
+        git(top, "apply", "-R", "--whitespace=nowarn", "--binary", "-", input=diff)
+    except ContextError:
+        for path in bad:
+            (top / path).unlink()
+    raise ContextError(f"the diff links outside the repository: {', '.join(bad)}")
+
+
 def apply(workdir: str | Path, diff: str, *, check_only: bool = False) -> list[str]:
     """Apply a bundle diff to a working tree (3-way when possible). Returns touched files."""
     if not diff.strip():
         return []
     # Paths in the diff are relative to the repository root; applied from a
     # subfolder, git would silently skip every file outside it.
-    workdir = git(workdir, "rev-parse", "--show-toplevel").strip()
+    top = Path(git(workdir, "rev-parse", "--show-toplevel").strip())
     args = ["apply", "--whitespace=nowarn", "--binary"]
     if check_only:
         args.append("--check")
+    merged = False
     try:
-        git(workdir, *args, "-", input=diff)
+        git(top, *args, "-", input=diff)
     except ContextError:
         # Their tree moved since the base: a 3-way merge can still place it
         # (it stages the result, and leaves conflict markers if it must).
+        merged = True
         try:
-            git(workdir, *args, "--3way", "-", input=diff)
+            git(top, *args, "--3way", "-", input=diff)
         except ContextError as e:
             if check_only:
                 raise
-            conflicted = git(workdir, "diff", "--name-only", "--diff-filter=U", check=False).split()
+            _refuse_escaping_links(top, diff, undo=False)
+            conflicted = git(top, "diff", "--name-only", "--diff-filter=U", check=False).split()
             if conflicted:
                 raise ApplyConflict(conflicted) from e
             raise
+    if not check_only:
+        _refuse_escaping_links(top, diff, undo=not merged)
     return diff_files(diff)
 
 

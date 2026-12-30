@@ -8,13 +8,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Iterable
 
-from .model import Edge, Mesh
+from .model import KINDS, Edge, Mesh
 
 
 @dataclass(frozen=True)
 class Decision:
     allowed: bool
-    reason: str  # ok | no_edge | capability | rate_limited | unknown_agent | would_deny
+    reason: str  # ok | unknown_kind | no_edge | capability | rate_limited | unknown_agent | would_deny
     edge: Edge | None = None
     approval: str = "none"
     status: int = 200  # HTTP status the hub answers with when denied
@@ -38,6 +38,8 @@ def authorize(mesh: Mesh, frm: str, to: str, kind: str, capability: str | None =
     ``recent`` holds the creation times (epoch seconds) of earlier requests on
     the same edge; only the last hour counts toward ``per_hour``.
     """
+    if kind not in KINDS:
+        return Decision(False, "unknown_kind", status=400)
     names = {a.name for a in mesh.agents}
     if frm not in names or to not in names:
         return Decision(False, "unknown_agent", status=404)

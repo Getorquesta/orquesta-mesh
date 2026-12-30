@@ -80,3 +80,9 @@ def test_plan_marks_unattended_encargo_risky():
     assert [c.key for c in p.risky] == ["a->b:encargo"]
     same = diff(live.to_dict(), live.to_dict(), live.digest(), live.digest())
     assert same.empty
+
+
+def test_unknown_kind_is_never_allowed():
+    for enforce in ("on", "shadow", "off"):
+        d = authorize(mesh(enforce=enforce), "a", "b", "Encargo")
+        assert not d.allowed and d.status == 400

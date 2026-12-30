@@ -230,3 +230,59 @@ def test_command_agent_refuses_a_folder_without_git(tmp_path):
     with pytest.raises(context.ContextError, match="needs a git repository"):
         execute(Agent("b", engine="command", command=["python", "-c", "open('keep.txt','w').write('x')"]), tmp_path, req)
     assert (tmp_path / "keep.txt").read_text() == "untouched"
+
+
+def _link_diff(repo, name, target, touch=()):
+    """The diff that adds a symlink, leaving the repo as it was."""
+    try:
+        (repo / name).symlink_to(target)
+    except OSError:
+        pytest.skip("no symlinks here")
+    for f in touch:
+        (repo / f).write_text("y\n")
+    d = context.capture(repo).diff
+    for f in (name, *touch):
+        (repo / f).unlink()
+    sh(repo, "git", "checkout", "--", ".")
+    if "120000" not in d:
+        pytest.skip("git does not track symlinks here")
+    return d
+
+
+@pytest.mark.parametrize("target", ["/etc", "../outside", ".git/config"])
+def test_links_out_of_the_repo_are_refused(repo, target):
+    d = _link_diff(repo, "notes", target, touch=["other.py"])
+    with pytest.raises(context.ContextError):
+        context.apply(repo, d)
+    assert not (repo / "notes").is_symlink()
+    assert sh(repo, "git", "status", "--porcelain") == ""
+    incoming = Bundle(state=State(), base=context.head(repo), diff=d, origin="x")
+    with pytest.raises(context.ContextError):
+        context.open_workspace(repo, "link", incoming)
+    assert not (repo / ".mesh" / "worktrees" / "link").exists()
+
+
+def test_links_out_of_the_repo_are_refused_when_merging(repo):
+    try:
+        (repo / "notes").symlink_to("/etc")
+    except OSError:
+        pytest.skip("no symlinks here")
+    (repo / "calc.py").write_text("def add(a, b):\n    return 'theirs'\n")
+    d = context.capture(repo).diff
+    (repo / "notes").unlink()
+    (repo / "calc.py").write_text("def add(a, b):\n    return 'ours'\n")
+    sh(repo, "git", "commit", "-qam", "ours")
+    with pytest.raises(context.ContextError):
+        context.apply(repo, d)
+    assert not (repo / "notes").is_symlink()
+
+
+def test_links_inside_the_repo_still_travel(repo):
+    d = _link_diff(repo, "alias.py", "calc.py")
+    context.apply(repo, d)
+    assert (repo / "alias.py").is_symlink()
+
+
+def test_only_a_sha_is_looked_up(repo):
+    assert context.has_commit(repo, context.head(repo))
+    assert not context.has_commit(repo, "main") and not context.has_commit(repo, "--help")

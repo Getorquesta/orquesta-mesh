@@ -22,12 +22,15 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 from . import __version__, policy
+from .context import SHA_RE
 from .local import new_request_id
-from .model import Mesh, agent_from_dict, edge_from_dict, MeshConfigError
+from .model import KINDS, Mesh, agent_from_dict, edge_from_dict, MeshConfigError
 from .plan import diff as plan_diff
 
 OPEN = ("queued", "pending_approval", "running")
 MAX_BODY = 4_000_000
+MAX_AUDIT = 1000  # rows per page of the audit log
+MAX_NOTE = 500
 # A running request whose worker has been silent this long past the agent's own
 # timeout is lost (the worker crashed or was killed): it fails instead of
 # leaving its requester waiting forever.
@@ -68,6 +71,8 @@ def _check_bundle(b: Any) -> None:
             raise BadRequest(f"bundle.{k} must be a string")
     if b.get("base") is not None and not isinstance(b["base"], str):
         raise BadRequest("bundle.base must be a string")
+    if b.get("base") and not SHA_RE.match(b["base"]):
+        raise BadRequest("bundle.base must be a commit sha")
 
 
 ORG_ID_RE = re.compile(r"^[a-z][a-z0-9-]{0,47}$")
@@ -135,7 +140,8 @@ class Store:
     def subject(self, token: str | None) -> str | None:
         if not token:
             return None
-        row = self.db.execute("SELECT subject FROM tokens WHERE hash=?", (_hash(token),)).fetchone()
+        with self.lock:  # called before the request takes the lock: one connection, many threads
+            row = self.db.execute("SELECT subject FROM tokens WHERE hash=?", (_hash(token),)).fetchone()
         return row["subject"] if row else None
 
     def revoke(self, subject: str) -> None:
@@ -150,6 +156,7 @@ class Store:
                         (time.time(), actor, action, json.dumps(detail)))
 
     def audit_log(self, limit: int = 100) -> list[dict]:
+        limit = max(1, min(limit, MAX_AUDIT))
         rows = self.db.execute("SELECT * FROM audit ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
         return [{"at": r["at"], "actor": r["actor"], "action": r["action"], "detail": json.loads(r["detail"])}
                 for r in rows]
@@ -280,6 +287,10 @@ class Hub:
             removed = {a.name for a in live.agents} - wanted - {"owner"}
             for name in removed:
                 self.store.revoke(name)
+            # Nor does it keep its organization: a new agent under that name starts ungrouped.
+            for r in self.store.db.execute("SELECT agent FROM org_members").fetchall():
+                if r["agent"] not in wanted:
+                    self.store.db.execute("DELETE FROM org_members WHERE agent=?", (r["agent"],))
             issued = {}
             for name in sorted(wanted):
                 if not self.store.has_subject(name):
@@ -434,6 +445,8 @@ class Hub:
         if not isinstance(to, str) or not isinstance(content, str) or not to or not content.strip():
             return 400, {"error": "to_and_content_required"}
         content = content.strip()
+        if kind not in KINDS:
+            return 400, {"error": "bad_request", "message": f"kind must be {' or '.join(KINDS)}"}
         if body.get("capability") is not None and not isinstance(body["capability"], str):
             return 400, {"error": "bad_request", "message": "capability must be a string"}
         bundle = body.get("bundle") or None
@@ -495,7 +508,7 @@ class Hub:
             if r["status"] != "pending_approval":
                 return 409, {"error": "not_pending", "status": r["status"]}
             self.store.update(rid, status="queued" if approve else "denied", reason="approved" if approve else "rejected")
-            self.store.audit(who, "request.approved" if approve else "request.rejected", id=rid, note=note)
+            self.store.audit(who, "request.approved" if approve else "request.rejected", id=rid, note=note[:MAX_NOTE])
             self.store.db.commit()
             self.cond.notify_all()
         return 200, {"id": rid, "status": "queued" if approve else "denied"}
@@ -546,7 +559,9 @@ class Hub:
             r = self.store.request(rid)
             if not r or r["to"] != agent:
                 return 404, {"error": "not_found"}
-            items = (r.get("progress") or []) + [{"at": time.time(), "note": note[:500]}]
+            if r["status"] != "running":
+                return 409, {"error": "not_running", "status": r["status"]}
+            items = (r.get("progress") or []) + [{"at": time.time(), "note": note[:MAX_NOTE]}]
             self.store.update(rid, progress=json.dumps(items[-50:]))
             self.store.db.commit()
         return 200, {"ok": True}
@@ -617,6 +632,8 @@ def make_handler(hub: Hub):
 
         def _body(self) -> dict:
             n = int(self.headers.get("Content-Length") or 0)
+            if n < 0:
+                raise ValueError("bad_content_length")
             if n > MAX_BODY:
                 raise ValueError("body_too_large")
             raw = self.rfile.read(n) if n else b"{}"
@@ -706,7 +723,7 @@ def make_handler(hub: Hub):
             if len(p) == 3 and p[0] == "requests" and m == "POST":
                 rid, act = p[1], p[2]
                 if act in ("approve", "deny"):
-                    return hub.decide(who, rid, act == "approve", body.get("note", ""))
+                    return hub.decide(who, rid, act == "approve", str(body.get("note") or ""))
                 if act == "cancel":
                     return hub.cancel(who, rid)
                 if act == "progress":

@@ -14,8 +14,8 @@ const NODE_PALETTE = [
   { fill: "#2f1420", stroke: "#fb7185", text: "#fda4af" },
   { fill: "#0f2b2d", stroke: "#22d3ee", text: "#67e8f9" },
 ];
-const STATUS = ["pending_approval", "queued", "running", "completed", "failed", "denied"];
-const LABEL = { pending_approval: "pending", queued: "queued", running: "running", completed: "completed", failed: "failed", denied: "denied" };
+const STATUS = ["pending_approval", "queued", "running", "completed", "failed", "denied", "cancelled"];
+const LABEL = { pending_approval: "pending", queued: "queued", running: "running", completed: "completed", failed: "failed", denied: "denied", cancelled: "cancelled" };
 
 /* ---------- tiny DOM helpers ---------- */
 function h(tag, attrs, ...kids) {
@@ -210,6 +210,7 @@ function renderChrome() {
     stat(agents.length, "agents"), stat(on, "online", "ok"), stat(((st.mesh && st.mesh.edges) || []).length, "links"),
     stat(c.running + c.queued, "in flight"), stat(c.pending_approval, "pending", c.pending_approval ? "warn" : ""),
     stat(c.completed, "completed"), stat(c.failed, "failed", c.failed ? "bad" : ""),
+    c.cancelled ? stat(c.cancelled, "cancelled") : null,
   );
 }
 
@@ -225,6 +226,14 @@ function render(full) {
 }
 
 /* ---------- mesh view ---------- */
+function approver(e) {
+  const a = e.approval || (e.kind === "encargo" ? "owner" : "none");
+  return a === "none" ? "auto" : a + " approves";
+}
+function askCommand(e) {
+  const work = e.kind === "encargo";
+  return `orquesta-mesh ask ${e.to} \\\n  "${work ? "Add /health" : "Where is auth?"}" \\\n  --as ${e.from}${work ? " --encargo" : ""}`;
+}
 function viewMesh() {
   const edges = st.mesh.edges || [];
   const agents = st.mesh.agents || [];
@@ -233,13 +242,13 @@ function viewMesh() {
     edges.length ? edges.map((e, i) => h("div", { class: "link", "data-edge": i,
       onmouseenter: () => { st.lit = i; updateMesh(); }, onmouseleave: () => { st.lit = null; updateMesh(); } },
       h("div", { class: "ends" }, e.from, icon(I.arrow), e.to),
-      h("div", { class: "meta" }, [e.kind, e.approval === "owner" || (e.approval == null && e.kind === "encargo") ? "owner approves" : "auto",
+      h("div", { class: "meta" }, [e.kind, approver(e),
         e.per_hour ? e.per_hour + "/h" : null, e.capabilities ? e.capabilities.join(", ") : null].filter(Boolean).join(" · ")),
     )) : h("div", { class: "empty" }, "No links yet."),
     h("div", { class: "col-h" }, "From an agent"),
     h("div", { class: "code-box" }, edges[0]
-      ? `orquesta-mesh ask ${edges[0].to} \\\n  "${edges[0].kind === "encargo" ? "Add /health" : "Where is auth?"}"${edges[0].kind === "encargo" ? " \\\n  --kind encargo" : ""}`
-      : "orquesta-mesh init\norquesta-mesh apply"),
+      ? askCommand(edges[0])
+      : "# in the hub's folder\norquesta-mesh plan\norquesta-mesh apply"),
   );
 
   const orgChips = st.orgs.filter((o) => o.agents.length).map((o) =>
@@ -418,7 +427,7 @@ function renderActivity() {
   const items = st.reqs.slice(0, 40);
   put(box, 
     h("div", { class: "col-h big" }, "Activity", h("span", { class: "pill" }, `${items.length} recent`)),
-    items.length ? items.map(actItem) : h("div", { class: "empty" }, h("h3", null, "No requests yet"), "Agents ask each other with", h("pre", { class: "cmd" }, "orquesta-mesh ask <agent> \"…\"")),
+    items.length ? items.map(actItem) : h("div", { class: "empty" }, h("h3", null, "No requests yet"), "Agents ask each other with", h("pre", { class: "cmd" }, "orquesta-mesh ask <agent> \"…\" --as <you>")),
   );
 }
 

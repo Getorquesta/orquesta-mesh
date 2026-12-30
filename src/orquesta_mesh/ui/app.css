@@ -170,7 +170,7 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round
   border-radius: 8px; background: var(--bg-1); }
 .search svg { width: 14px; height: 14px; color: var(--fg-4); }
 .search input { flex: 1; background: none; border: 0; outline: 0; }
-.seg { display: flex; padding: 3px; border: 1px solid var(--line); border-radius: 9px; background: var(--bg-1); }
+.seg { display: flex; flex-wrap: wrap; padding: 3px; border: 1px solid var(--line); border-radius: 9px; background: var(--bg-1); }
 .seg button { border: 0; background: none; padding: 4px 10px; border-radius: 6px; color: var(--fg-3); font-size: 12px; }
 .seg button.on { background: var(--bg-3); color: var(--fg); }
 .card { border: 1px solid var(--line); border-radius: 12px; background: var(--bg-1); overflow: hidden;
