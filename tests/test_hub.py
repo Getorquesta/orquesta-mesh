@@ -35,6 +35,22 @@ def test_empty_hub_denies_everything(hub):
     assert e.value.status == 403  # owner is not an agent
 
 
+def test_name_only_plan_is_visible_and_safe(hub):
+    url, tokens, _ = hub
+    owner = Client(url, tokens()["owner"])
+    wanted = Mesh(agents=[], name="renamed").to_dict()
+    _, plan = owner.call("POST", "/v1/mesh/plan", {"mesh": wanted})
+    assert not plan["empty"]
+    assert plan["changes"] == ['~ setting name  "mesh" -> "renamed"']
+    assert plan["risky"] == []
+
+    owner.call("POST", "/v1/mesh/apply", {"plan_id": plan["plan_id"]})
+    _, live = owner.call("GET", "/v1/mesh")
+    assert live["name"] == "renamed"
+    _, repeated = owner.call("POST", "/v1/mesh/plan", {"mesh": wanted})
+    assert repeated["empty"]
+
+
 def test_plan_apply_is_guarded(hub, fake_agent):
     url, tokens, _ = hub
     owner = Client(url, tokens()["owner"])

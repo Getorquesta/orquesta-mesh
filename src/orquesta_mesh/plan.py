@@ -58,10 +58,10 @@ def _is_risky_edge(e: dict) -> bool:
 
 def diff(live: dict, wanted: dict, base: str, target: str) -> Plan:
     plan = Plan(base=base, target=target)
-    for key in ("enforce",):
+    for key in ("name", "enforce"):
         if live.get(key) != wanted.get(key):
             plan.changes.append(Change("change", "setting", key, live.get(key), wanted.get(key),
-                                       risky=wanted.get(key) != "on"))
+                                       risky=key == "enforce" and wanted.get(key) != "on"))
 
     la = {a["name"]: a for a in live.get("agents", [])}
     wa = {a["name"]: a for a in wanted.get("agents", [])}
